@@ -98,9 +98,9 @@ class ImpactAwareStriker:
         # time.sleep(3.0)
         self.robot.automatic_error_recovery()
 
-    def move_to_ready(self, move_position = None, duration=2.5):
+    def move_to_ready(self, move_position = None, duration=3.0):
         print("Phase 1: 준비 자세로 이동 중...")
-        self.robot.set_collision_behavior([100.0]*7, [100.0]*7, [100.0]*6, [100.0]*6)
+        self.robot.set_collision_behavior([200.0]*7, [200.0]*7, [200.0]*6, [200.0]*6)
 
         # [최적화 1] 제어 시작 전 현재 상태 미리 읽기
         initial_state = self.robot.read_once()
@@ -153,27 +153,27 @@ class ImpactAwareStriker:
         import time
         
         # 1. 제어 파라미터
-        SAFE_ACCEL = 3.5  
-        SAFE_JERK = 1500.0 
+        SAFE_ACCEL = 2.0   
+        SAFE_JERK = 800.0 
         
-        # [물성 분류를 위한 '꾹 누르기' 파라미터]
-        PRESS_VELOCITY = -0.02   # m/s (천천히 누름)
-        PRESS_FORCE_LIMIT = 15.0 # N (목표 힘)
-        MAX_PRESS_DEPTH = 0.04   # m (최대 깊이)
+        PRESS_VELOCITY = -0.02   
+        PRESS_FORCE_LIMIT = 15.0 
+        MAX_PRESS_DEPTH = 0.02   
         
-        # [NEW] 후퇴 속도 (등속 설정)
-        RETRACT_VELOCITY = 0.1   # m/s (올라올 때 속도 고정, 10cm/s)
+        RETRACT_VELOCITY = 0.1   
 
         if f_threshold is None: f_threshold = self.F_THRESHOLD
         if f_grad_limit is None: f_grad_limit = self.F_GRAD_LIMIT
 
-        self.robot.set_collision_behavior([200.0]*7, [200.0]*7, [200.0]*6, [200.0]*6)
-        self.robot.set_cartesian_impedance([2000.0, 2000.0, 2000.0, 200.0, 200.0, 200.0])
+        self.robot.set_collision_behavior(
+            [200.0]*7, [200.0]*7, [200.0]*6, [200.0]*6
+        )
+        # [Reflex 방지 2] Z축 강성 400.0으로 더 낮춤 (스프링처럼 동작하여 튕김 흡수)
+        self.robot.set_cartesian_impedance([2000.0, 2000.0, 1000.0, 200.0, 200.0, 200.0])
 
         control = self.robot.start_cartesian_velocity_control(ControllerMode.CartesianImpedance)
         jerk_limiter = JerkLimiter(SAFE_ACCEL, SAFE_JERK)
 
-        # 로깅 변수
         raw_data_log = [] 
         metrics = {
             'impact_pos': [0, 0, 0],
@@ -185,30 +185,32 @@ class ImpactAwareStriker:
             'contact_end_time': None
         }
 
-        # 상태 머신 플래그
+        # 상태 플래그
         is_impacted = False
         is_pressing = False
         is_retracting = False
         task_completed = False 
+        debug_msg = []
 
-        current_v_z = 0.0
+        # 제어 변수
+        current_v_z = 0.0 # 명령 속도 (JerkLimiter 내부 상태)
         prev_f_z = 0.0
         target_v_z = 0.0
         retract_v_target = 0.0
         
         surface_z = -999.0 
-        warmup = 30
+        warmup = 100
 
         try:
             while True:
                 state, duration = control.readOnce()
                 now = time.time()
-                dt = duration.to_sec() if duration.to_sec() > 0 else 0.001
+                # dt = duration.to_sec() if duration.to_sec() > 0 else 0.001
+                dt = 0.001  # 고정된 dt 사용
 
                 f_ext = state.O_F_ext_hat_K
                 f_z = abs(f_ext[2])
                 f_xy = np.sqrt(f_ext[0]**2 + f_ext[1]**2)
-                
                 curr_pos = state.O_T_EE
                 cx, cy, cz = curr_pos[12], curr_pos[13], curr_pos[14]
 
@@ -219,7 +221,6 @@ class ImpactAwareStriker:
                     continue
 
                 raw_data_log.append([now, f_z, cz, f_xy])
-
                 f_grad = (f_z - prev_f_z) / dt
                 prev_f_z = f_z
 
@@ -228,11 +229,12 @@ class ImpactAwareStriker:
                     if f_z > metrics['max_f_z']: metrics['max_f_z'] = f_z
                     if f_xy > metrics['max_f_xy']: metrics['max_f_xy'] = f_xy
 
-                # === STATE MACHINE ===
+                # === SIMPLE STATE MACHINE ===
                 if not is_impacted:
-                    # [State 1: Approach]
+                    # [State 1] 접근
                     target_v_z = tgt_vel
                     
+                    # 충돌 감지 조건
                     if (f_z > f_threshold) and (f_grad > f_grad_limit):
                         is_impacted = True
                         is_pressing = True
@@ -242,31 +244,32 @@ class ImpactAwareStriker:
                         metrics['impact_time'] = now
                         metrics['eff_mass'] = self.get_effective_mass_z(state)
                         metrics['min_z'] = cz 
-                        print(f"!!! TOUCHDOWN !!! Depth: {cz:.4f}m, Force: {f_z:.1f}N")
+                        debug_msg.append(f"!!! TOUCHDOWN !!! Depth: {cz:.4f}m, Force: {f_z:.1f}N")
+                        
+                        # [핵심] 멈추지 않고 Press 속도로 전환 (JerkLimiter가 부드럽게 연결)
+                        target_v_z = PRESS_VELOCITY
 
                 elif is_pressing:
-                    # [State 2: Press & Hold]
-                    target_v_z = PRESS_VELOCITY 
+                    # [State 2] 누르기 (Pressing)
+                    # 별도의 복잡한 로직 없이 목표 속도만 유지 -> 로봇이 힘을 주며 밀고 들어감
+                    target_v_z = PRESS_VELOCITY
                     
                     depth_from_surface = surface_z - cz
                     
+                    # 종료 조건 체크
                     if (f_z >= PRESS_FORCE_LIMIT) or (depth_from_surface >= MAX_PRESS_DEPTH):
                         is_pressing = False
                         is_retracting = True
-                        
-                        # [변경점] 물리 기반 계산 제거 -> 단순 등속 할당
                         retract_v_target = RETRACT_VELOCITY 
-                        
-                        print(f"Press End. MaxF: {f_z:.1f}N, Retracting at {RETRACT_VELOCITY}m/s")
+                        debug_msg.append(f"Press End. MaxF: {f_z:.1f}N, Depth: {depth_from_surface*1000:.1f}mm")
 
                 elif is_retracting:
-                    # [State 3: Retract]
+                    # [State 3] 후퇴
                     target_v_z = retract_v_target
                     
                     if f_z < 1.0 and metrics['contact_end_time'] is None:
                         metrics['contact_end_time'] = now
                         
-                    # 표면 위 5cm까지 복귀
                     if cz > surface_z + 0.05:
                         is_retracting = False
                         target_v_z = 0.0
@@ -275,7 +278,7 @@ class ImpactAwareStriker:
                 else:
                     if abs(current_v_z) < 0.001: break
 
-                # JerkLimiter는 가속/감속만 부드럽게 해줄 뿐, 목표 속도는 등속(retract_v_target)을 유지함
+                # 명령 전송 (JerkLimiter 적용)
                 current_v_z, _ = jerk_limiter.update(current_v_z, target_v_z)
                 control.writeOnce(CartesianVelocities([0.0, 0.0, current_v_z, 0.0, 0.0, 0.0]))
 
@@ -285,9 +288,10 @@ class ImpactAwareStriker:
         finally:
             del control
             self.recover()
+            
+            for msg in debug_msg: print(msg)
 
             raw_data = np.array(raw_data_log) if raw_data_log else np.empty((0, 4))
-            
             pen_depth = max(0.0, metrics['impact_pos'][2] - metrics['min_z'])
             duration = (metrics['contact_end_time'] - metrics['impact_time']) if metrics['contact_end_time'] else 0.0
             
@@ -301,7 +305,6 @@ class ImpactAwareStriker:
                 'peak_force_xy': metrics['max_f_xy'],
                 'eff_mass': metrics['eff_mass']
             }
-            
             return raw_data, final_stats, task_completed
 
     def execute_strike_cycle(self, tgt_vel, f_threshold=None, f_grad_limit=None):
@@ -327,7 +330,7 @@ class ImpactAwareStriker:
         self.robot.set_collision_behavior(
             [200.0]*7, [200.0]*7, [200.0]*6, [200.0]*6
         )
-        self.robot.set_cartesian_impedance([2000.0, 2000.0, 2000.0, 200.0, 200.0, 200.0])
+        self.robot.set_cartesian_impedance([2000.0, 2000.0, 1000.0, 200.0, 200.0, 200.0])
 
         control = self.robot.start_cartesian_velocity_control(ControllerMode.CartesianImpedance)
 
@@ -354,7 +357,7 @@ class ImpactAwareStriker:
         start_retract_pos = 0.0
         target_v_z = 0.0
         retract_v_target = 0.0
-        warmup_steps = 50
+        warmup_steps = 100
 
         try:
             while True:
