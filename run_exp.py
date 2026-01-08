@@ -1,144 +1,210 @@
 import os
+import sys
+import time
+import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-import sys
+from dataclasses import dataclass, asdict
+from datetime import datetime
+import threading
 
+# -----------------------------------------------------------
+# [경로 설정] Platform3 라이브러리 로드 (형제 폴더 접근)
+# -----------------------------------------------------------
 current_dir = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(current_dir, "python"))
+project_root = os.path.dirname(current_dir)
 
-from python.knockKnock import StrikeManager
-from python.knock_impulse_aware import *
-import time
+# 1. Robot Lib
+sys.path.append(os.path.join(current_dir, "robotArm_python"))
+from robotArm_python.knock_impulse_aware import ImpactAwareStriker
+
+# 2. Acoustic Lib
+sys.path.append(os.path.join(current_dir, "Platform3_Stream_api_develop"))
+from Platform3_Stream_api_develop.audio_stream import AcousticSessionRecorder
+
+# -----------------------------------------------------------
+# 설정 및 클래스 정의
+# -----------------------------------------------------------    
+@dataclass
+class ExperimentConfig:
+    experiment_name: str = "Audio_Sync_Test"
+    robot_ip: str = "172.16.0.2"
+    hydrophone_ip: str = "169.254.137.19" # 하이드로폰 IP 확인 필요
+    
+    target_velocities: list = None
+    ready_q: tuple = (-0.0567, -0.0665, 0.0532, -1.3806, 0.0038, 1.3141, -0.0028)
+    impact_q: tuple = (-0.0579, -0.1944, 0.0533, -2.0455, 0.0105, 1.8513, -0.0086)
+
+    ready_pos = np.array([0.45, 0.0, 0.5])
+    impact_pos = np.array([0.45, 0.0, 0.3])
+    
+    # 임계값 파라미터
+    force_base: float = 4.0         # 금속 4.0
+    grad_slope: float = 300.0       # 금속 300.0 흙 105
+
+class ExperimentRunner:
+    def __init__(self, config: ExperimentConfig):
+        self.cfg = config
+        self.striker = None
+        self.recorder = None
+        
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.save_dir = os.path.join(project_root, 'data', f"{timestamp}_{self.cfg.experiment_name}")
+        os.makedirs(self.save_dir, exist_ok=True)
+        
+        self.log_file_path = os.path.join(self.save_dir, "event_timestamps.txt")
+        
+        with open(os.path.join(self.save_dir, 'config.json'), 'w') as f:
+            json.dump(asdict(self.cfg), f, indent=4)
+
+    def setup_system(self):
+        print(f"[Conn] Connecting Robot...")
+        self.striker = ImpactAwareStriker(self.cfg.robot_ip)
+        self.initial_q = self.striker.robot.read_once().q
+        
+        print(f"[Conn] Connecting Hydrophone...")
+        self.recorder = AcousticSessionRecorder(self.cfg.hydrophone_ip, output_dir=self.save_dir)
+
+    def find_precise_impact_time(self, data_array, f_th, g_th):
+        """
+        수집된 데이터 배열에서 조건(Force > f_th AND Grad > g_th)을 
+        만족하는 첫 번째 순간을 찾습니다.
+        """
+        if len(data_array) < 2:
+            return None, 0.0
+
+        times = data_array[:, 0]
+        forces = data_array[:, 1] # Z축 외력 (부호 포함)
+        
+        # 1. 미분(Gradient) 계산: dF / dt
+        # dt가 0일 경우 방지
+        dt = np.diff(times)
+        dt[dt == 0] = 1e-9 
+        grads = np.abs(np.diff(forces) / dt) # 절대값 기울기
+
+        # 2. 조건 검색
+        # Gradient 배열 길이는 원본보다 1 작으므로 index 1부터 시작
+        for i in range(len(grads)):
+            current_force = abs(forces[i+1])
+            current_grad = grads[i]
+
+            # [조건] 단순 외력값과 변화율이 설정값을 넘는 순간
+            if current_force > f_th and current_grad > g_th:
+                return times[i+1], current_force
+        
+        return None, 0.0
+
+    def run(self):
+        print(f"\n[Start] Experiment Loop")
+        
+        # [핵심 변경 1] 오디오 시작 직전/직후 시간을 기준점(T0)으로 설정
+        self.audio_start_time = time.time()
+        wav_path = self.recorder.start(session_name="exp_session")
+        wav_filename = os.path.basename(wav_path)
+        
+        print(f"[Sync] Audio Start Time (Abs): {self.audio_start_time:.6f}")
+
+        # Sample_Rate: 오디오 인덱싱 필수 정보
+        # Geometry: Impact_X, Y, Z
+        # Physics: Pen_Depth (침투 깊이), Contact_Dur (접촉 시간)
+        # Stability: Force_XY (미끄러짐), Eff_Mass (동역학)
+        header = (
+            "Iter,Velocity,Thresh_F,Thresh_G,"
+            "Impact_Time_Audio_Rel,Impact_Force,Wav_Filename,Sample_Rate,"
+            "Impact_X,Impact_Y,Impact_Z,"
+            "Pen_Depth,Contact_Dur,Peak_Force_XY,Eff_Mass\n"
+        )
+        
+        with open(self.log_file_path, "w") as f:
+            f.write(header)
+
+        print(f"{'Iter':>4} | {'Vel':>6} | {'Limit(F)':>8} | {'Impact(Rel)':>12}")
+        print("-" * 60)
+
+        last_impact_x = self.cfg.ready_pos[0]
+
+        try:
+            curr_impact_pos = self.cfg.impact_pos.copy()
+
+            # self.striker.joint_move(self.cfg.ready_q)
+            self.striker.move_to_ready(self.cfg.ready_pos)
+            
+            for i, v in enumerate(self.cfg.target_velocities):
+                
+                curr_impact_pos[0] = last_impact_x
+                # print(curr_impact_pos)
+
+                # self.striker.joint_move(self.cfg.impact_q)
+                self.striker.move_to_ready(curr_impact_pos)
+                
+                time.sleep(2.0)
+                
+                f_th = self.cfg.force_base + (abs(v)/0.05 - 1.0)*2.0
+                g_th = self.cfg.grad_slope * (abs(v)/0.05)
+
+                # [실행] raw_data는 절대 시간을 포함함
+                # raw_data, stats, isValid = self.striker.execute_strike_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
+                raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
+
+                if isValid:
+                    # [분석] 절대 시간 기반 충돌 시점 탐색
+                    impact_abs_time, impact_force = self.find_precise_impact_time(raw_data, f_th, g_th)
+                    
+                    if impact_abs_time is None:
+                        rel_time = -777
+                    else:
+                        # [핵심 변경 2] 절대 시간 - 오디오 시작 시간 = 오디오 기준 상대 시간
+                        rel_time = impact_abs_time - self.audio_start_time
+                        # rel_time = f"{rel_time:.6f}"
+
+                    sr = self.recorder.meta.get('sample_rate', 0)
+                    if sr is None: sr = 0
+
+                    # 3. CSV 기록
+                    log_line = (
+                        f"{i},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
+                        f"{rel_time:.6f},{impact_force:.2f},{wav_filename},{sr},"
+                        f"{stats['impact_x']:.4f},{stats['impact_y']:.4f},{stats['impact_z']:.4f},"
+                        f"{stats['penetration_depth']:.6f},"   # .5f -> .6f (더 정밀하게)
+                        f"{stats['contact_duration']:.6f},"    # .4f -> .6f (ms 단위 분석 필요)
+                        f"{stats['peak_force_xy']:.4f},"       # .2f -> .4f (0.00 문제 해결)
+                        f"{stats['eff_mass']:.3f}\n"
+                    )
+                    
+                    with open(self.log_file_path, "a") as f:
+                        f.write(log_line)
+
+                    print(f"{i:>4} | {abs(v):>6.2f} | {f_th:>6.1f} | {rel_time:>8.3f} | {stats['penetration_depth']:>8.4f} | {stats['peak_force_xy']:>8.2f}")
+                else:
+                    print(f"{i:>4} | {abs(v):>6.2f} | {'Invalid Strike':>20}")
+                
+                if last_impact_x > 0.7: last_impact_x = 0.45
+                else: 
+                    # last_impact_x += 0.05
+                    last_impact_x += 0.00
+
+                time.sleep(2.0)
+
+        except KeyboardInterrupt:
+            print("\n[Stop] Interrupted.")
+        finally:
+            self.cleanup()
+
+    def cleanup(self):
+        if self.striker:
+            self.striker.joint_move(self.initial_q)
+        if self.recorder:
+            self.recorder.stop()
+        print(f"[Done] Log saved: {self.log_file_path}")
 
 def main():
-    # 1. 실시간 우선순위 설정 (지연 방지)
-    os.nice(-20)
-
-    robot_ip = "172.16.0.2"
-
-    fig_dir = os.path.join('figs', 'force_analysis_result.png')
-    csv_dir = os.path.join('csvs', 'force_analysis_result.csv')
-
-    # 2. 실험 매니저 초기화
-    # sm = StrikeManager(f_threshold=5.0, f_grad_thres=300.0, accel=1.5)
-    striker = ImpactAwareStriker(robot_ip)
-
-    # 3. 실험 변수 설정: 하강 속도 범위 (-0.05 ~ -0.45 m/s)
-    target_velocities = np.arange(-0.05, -0.45, -0.05)
-
-    # 데이터 저장용 리스트
-    experiment_data = []
-
-    initial_state = striker.robot.read_once()
-    initial_q = initial_state.q
-
-    print(f"{'Velocity':>10} | {'Peak Force':>12} | {'Std Dev':>10}")
-    print("-" * 40)
-
-    try:
-        for v in target_velocities:
-            # A. 준비 자세로 이동 (매 타격 전 초기화)
-            # sm.move_to_ready()
-            striker.move_to_ready()
-            time.sleep(1.0) # 잔여 진동 대기
-
-            base_vel = 0.05
-            ratio = abs(v) / base_vel
-
-            # 예시 공식: 속도 비율에 따라 선형 증가
-            threshold_force = 4.0 + (ratio - 1.0) * 2.0
-            threshold_grad = 300.0 * ratio + 0.0
-
-            print(f"Computed Thresholds -> F: {threshold_force:.1f}, Grad: {threshold_grad:.1f}")
-
-            # B. 타격 실행 및 통계 데이터 획득 (Dict 반환)
-            # execute_strike 내부에서 Gradient 및 Force Threshold 로직이 수행됨
-            # stats = sm.execute_strike(v)
-            stats = striker.execute_strike_cycle(v, f_threshold=threshold_force, f_grad_limit=threshold_grad)
-
-            # C. 데이터 기록
-            record = {
-                'target_velocity': abs(v),
-                'peak_force': stats['peak_force'],
-                'mean_force': stats['mean_force'],
-                'median_force': stats['median_force'],
-                'std_force': stats['std_force'],
-                'min_force': stats['min_force']
-            }
-            experiment_data.append(record)
-
-            print(f"{abs(v):>10.2f} | {stats['peak_force']:>12.2f} N | {stats['std_force']:>10.2f}")
-
-            # 안전 장치: 힘이 과도하게 크면 중단
-            if stats['peak_force'] > 100.0:
-                print("!!! WARNING: Force limit exceeded. Stopping experiment. !!!")
-                break
-
-    except Exception as e:
-        print(f"\n[Error] 실험 중단: {e}")
-
-    finally:
-        striker.return_to_initial(initial_q)
-
-        # 4. 데이터 저장 및 시각화 (에러가 나도 실행됨)
-        if experiment_data:
-            analyze_and_visualize(experiment_data, fig_dir)
-
-            # CSV 저장
-            df = pd.DataFrame(experiment_data)
-            df.to_csv(csv_dir, index=False)
-            print(f"\n데이터가 '{csv_dir}'로 저장되었습니다.")
-
-def analyze_and_visualize(data, save_dir):
-    """수집된 데이터를 바탕으로 핵심 분석 그래프 3종을 그립니다."""
-    df = pd.DataFrame(data)
-
-    # Numpy 배열 변환 (Matplotlib 호환성)
-    velocities = df['target_velocity'].values
-    peaks = df['peak_force'].values
-    means = df['mean_force'].values
-    stds = df['std_force'].values
-
-    # 캔버스 설정 (3개의 서브플롯)
-    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
-    fig.suptitle('Impact Analysis: Velocity vs Force Sensor Stats', fontsize=16)
-
-    # [Graph 1] 속도 vs 최대 충격력 (Peak Force)
-    # 목적: Gradient/Threshold 방식이 고속에서도 일정한 타격을 유지하는지 확인
-    # 이상적 결과: 속도가 빨라져도 힘이 선형적으로 급증하지 않고 일정 수준에서 제어되어야 함
-    axes[0].plot(velocities, peaks, 'r-o', label='Peak Force')
-    axes[0].set_title('Velocity vs Peak Force')
-    axes[0].set_xlabel('Impact Velocity (m/s)')
-    axes[0].set_ylabel('Force (N)')
-    axes[0].grid(True, linestyle='--')
-    axes[0].legend()
-
-    # [Graph 2] 속도 vs 힘의 분산 (Standard Deviation)
-    # 목적: 타격 과정에서의 데이터 노이즈 및 진동 수준 파악
-    # 해석: 값이 클수록 충돌 시 진동이 심하거나 불안정함을 의미
-    axes[1].plot(velocities, stds, 'b-s', label='Std Dev')
-    axes[1].set_title('Stability: Velocity vs Force Std Dev')
-    axes[1].set_xlabel('Impact Velocity (m/s)')
-    axes[1].set_ylabel('Standard Deviation (N)')
-    axes[1].grid(True, linestyle='--')
-    axes[1].legend()
-
-    # [Graph 3] 평균 vs 중앙값 비교 (Mean vs Median)
-    # 목적: 센서 데이터의 편향(Bias) 및 스파이크(Spike) 영향 분석
-    # 해석: Mean과 Median 차이가 크다면 순간적인 튀는 값(Outlier)이 많다는 뜻
-    axes[2].plot(velocities, means, 'g--', label='Mean')
-    axes[2].plot(velocities, df['median_force'].values, 'k-', alpha=0.6, label='Median')
-    axes[2].set_title('Signal Quality: Mean vs Median')
-    axes[2].set_xlabel('Impact Velocity (m/s)')
-    axes[2].set_ylabel('Force (N)')
-    axes[2].grid(True, linestyle='--')
-    axes[2].legend()
-
-    plt.tight_layout()
-    plt.savefig(save_dir)
-    print(f"분석 그래프가 '{save_dir}'로 저장되었습니다.")
-    plt.show()
+    # velocities = [-0.05, -0.10, -0.15, -0.20, -0.25]
+    velocities = [-0.05] * 2
+    config = ExperimentConfig(target_velocities=velocities)
+    runner = ExperimentRunner(config)
+    runner.setup_system()
+    runner.run()
 
 if __name__ == "__main__":
     main()
