@@ -61,9 +61,9 @@ class ExperimentRunner:
         for d in self.dirs.values():
             os.makedirs(d, exist_ok=True)
         
-        self.log_file_path = os.path.join(self.save_dir, "event_timestamps.txt")
+        self.log_file_path = os.path.join(self.base_dir, "event_timestamps.txt")
         
-        with open(os.path.join(self.save_dir, 'config.json'), 'w') as f:
+        with open(os.path.join(self.base_dir, 'config.json'), 'w') as f:
             json.dump(asdict(self.cfg), f, indent=4)
 
     def setup_system(self):
@@ -149,7 +149,7 @@ class ExperimentRunner:
                     # 데이터 처리 및 로깅
                     raw_data_array = np.array(raw_data)
                     final_robot_path = os.path.join(self.dirs["robot"], f"{filename_base}.npy")
-                    os.makedirs(os.path.dirname(raw_save_path), exist_ok=True)
+                    # os.makedirs(os.path.dirname(raw_save_path), exist_ok=True)
                     np.save(final_robot_path, raw_data_array)
                     
                     sr = self.recorder.meta.get('sample_rate', 0) or 0
