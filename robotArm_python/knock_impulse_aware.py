@@ -208,6 +208,14 @@ class ImpactAwareStriker:
                 # dt = duration.to_sec() if duration.to_sec() > 0 else 0.001
                 dt = 0.001  # 고정된 dt 사용
 
+                row = np.hstack([
+                    [now],
+                    state.O_T_EE[12:15],
+                    state.O_F_ext_hat_K,
+                    state.q,
+                    state.tau_ext_hat_filtered
+                ])
+
                 f_ext = state.O_F_ext_hat_K
                 f_z = abs(f_ext[2])
                 f_xy = np.sqrt(f_ext[0]**2 + f_ext[1]**2)
@@ -220,7 +228,9 @@ class ImpactAwareStriker:
                     prev_f_z = f_z
                     continue
 
-                raw_data_log.append([now, f_z, cz, f_xy])
+                # raw_data_log.append([now, f_z, cz, f_xy])
+                raw_data_log.append(row)
+                
                 f_grad = (f_z - prev_f_z) / dt
                 prev_f_z = f_z
 
