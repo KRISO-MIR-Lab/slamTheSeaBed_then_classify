@@ -4,10 +4,10 @@ import time
 import json
 import numpy as np
 import pandas as pd
+import shutil
 import matplotlib.pyplot as plt
 from dataclasses import dataclass, asdict
 from datetime import datetime
-import threading
 
 # -----------------------------------------------------------
 # [경로 설정] Platform3 라이브러리 로드 (형제 폴더 접근)
@@ -50,8 +50,16 @@ class ExperimentRunner:
         self.recorder = None
         
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.save_dir = os.path.join(project_root, 'data', f"{timestamp}_{self.cfg.experiment_name}")
-        os.makedirs(self.save_dir, exist_ok=True)
+        self.base_dir = os.path.join(os.path.dirname(current_dir), 'data', f"{timestamp}_{self.cfg.experiment_name}")
+        # self.save_dir = os.path.join(project_root, 'data', f"{timestamp}_{self.cfg.experiment_name}")
+        # os.makedirs(self.save_dir, exist_ok=True)
+        self.dirs = {
+            "audio": os.path.join(self.base_dir, "audio"),
+            "robot": os.path.join(self.base_dir, "robot_raw"),
+            "meta": self.base_dir
+        }
+        for d in self.dirs.values():
+            os.makedirs(d, exist_ok=True)
         
         self.log_file_path = os.path.join(self.save_dir, "event_timestamps.txt")
         
@@ -64,7 +72,7 @@ class ExperimentRunner:
         self.initial_q = self.striker.robot.read_once().q
         
         print(f"[Conn] Connecting Hydrophone...")
-        self.recorder = AcousticSessionRecorder(self.cfg.hydrophone_ip, output_dir=self.save_dir)
+        self.recorder = AcousticSessionRecorder(self.cfg.hydrophone_ip, output_dir=self.base_dir)
 
     def find_precise_impact_time(self, data_array, f_th, g_th):
         """
@@ -97,72 +105,59 @@ class ExperimentRunner:
 
     def run(self, target_success_count: int):
         print(f"\n[Start] Experiment Loop (Target Success: {target_success_count})")
-        
-        # [핵심 변경 1] 오디오 시작 직전/직후 시간을 기준점(T0)으로 설정
-        self.audio_start_time = time.time()
-        wav_path = self.recorder.start(session_name="exp_session")
-        wav_filename = os.path.basename(wav_path)
-        
-        print(f"[Sync] Audio Start Time (Abs): {self.audio_start_time:.6f}")
 
-        # Sample_Rate: 오디오 인덱싱 필수 정보
-        # Geometry: Impact_X, Y, Z
-        # Physics: Pen_Depth (침투 깊이), Contact_Dur (접촉 시간)
-        # Stability: Force_XY (미끄러짐), Eff_Mass (동역학)
         header = (
             "Iter,Velocity,Thresh_F,Thresh_G,"
-            "Impact_Time_Audio_Rel,Impact_Force,Wav_Filename,Sample_Rate,"
-            "Impact_X,Impact_Y,Impact_Z,"
-            "Pen_Depth,Contact_Dur,Peak_Force_XY,Eff_Mass,"
-            "Max_Press_Force_Z,Approx_Stiffness,Surface_Z,Success_Flag\n"  # <--- 추가됨
-        )
-        
+            "Audio_File,Robot_File,Sample_Rate,"
+            "Peak_Force,Stiffness_Approx,Impact_Z,Success_Flag\n"
+        )        
         with open(self.log_file_path, "w") as f:
             f.write(header)
-
-        print(f"{'Iter':>4} | {'Vel':>6} | {'Limit(F)':>8} | {'Impact(Rel)':>12}")
-        print("-" * 60)
 
         success_count = 0
         attempt_count = 0
         curr_impact_pos = self.cfg.impact_pos.copy()
         
         self.striker.joint_move(self.cfg.ready_q)
-        # 목표 성공 횟수를 채울 때까지 무한 루프
+        
         while success_count < target_success_count:
             attempt_count += 1
             print(f"\n--- Attempt {attempt_count} (Success: {success_count}/{target_success_count}) ---")
+
+            temp_wav_path = self.recorder.start(session_name="temp_recording")
             
             try:
-                # 1. 준비 자세 이동
                 time.sleep(2.0) # 물리적 안정화 시간
                 self.striker.move_to_ready(curr_impact_pos)
                 time.sleep(2.0) # 물리적 안정화 시간
 
-                # 2. 파라미터 설정 (target_velocities 리스트 순환 또는 고정값 사용)
-                # 여기서는 main에서 넘겨준 속도를 사용하거나 고정값 사용
                 v = self.cfg.target_velocities if self.cfg.target_velocities else -0.1
-                
                 f_th = self.cfg.force_base + (abs(v)/0.05 - 1.0)*2.0
                 g_th = self.cfg.grad_slope * (abs(v)/0.05)
 
-                # 3. 동작 실행 (nudge_cycle)
                 raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
 
+                time.sleep(1.0)
+                self.recorder.stop()
+
                 if isValid:
-                    # 데이터 처리 및 로깅
-                    impact_abs_time, impact_force = self.find_precise_impact_time(raw_data, f_th, g_th)
-                    rel_time = impact_abs_time - self.audio_start_time if impact_abs_time else -777
-                    sr = self.recorder.meta.get('sample_rate', 0) or 0
+                    filename_base = f"iter_{success_count:04d}"
+
+                    final_audio_path = os.path.join(self.dirs["audio"], f"{filename_base}.wav")
+                    shutil.move(str(temp_wav_path), final_audio_path) # temp 파일을 최종 경로로 이동
                     
+                    # 데이터 처리 및 로깅
+                    raw_data_array = np.array(raw_data)
+                    final_robot_path = os.path.join(self.dirs["robot"], f"{filename_base}.npy")
+                    os.makedirs(os.path.dirname(raw_save_path), exist_ok=True)
+                    np.save(final_robot_path, raw_data_array)
+                    
+                    sr = self.recorder.meta.get('sample_rate', 0) or 0
                     stiffness = stats['peak_force'] / stats['penetration_depth'] if stats['penetration_depth'] > 0.001 else 9999.0
 
                     log_line = (
-                        f"{attempt_count},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
-                        f"{rel_time:.6f},{impact_force:.2f},{wav_filename},{sr},"
-                        f"{stats['impact_x']:.4f},{stats['impact_y']:.4f},{stats['impact_z']:.4f},"
-                        f"{stats['penetration_depth']:.6f},{stats['contact_duration']:.6f},"
-                        f"{stats['peak_force_xy']:.4f},{stats['eff_mass']:.3f},"
+                        f"{success_count+1},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
+                        f"{os.path.basename(final_audio_path)},{os.path.basename(final_robot_path)},{sr},"
                         f"{stats['peak_force']:.2f},{stiffness:.2f},{stats['impact_z']:.4f},1\n"
                     )
                     
@@ -173,11 +168,18 @@ class ExperimentRunner:
                     print(f"SUCCESS! -> Total Success: {success_count}")
                 else:
                     print(f"FAILED: Invalid Strike during internal logic.")
+                    if os.path.exists(temp_wav_path):
+                        os.remove(temp_wav_path)
 
             except Exception as e:
                 # [중요] Reflex 등 libfranka 에러 발생 시 여기서 Catch
                 print(f"ERROR during attempt {attempt_count}: {e}")
                 print("Recovering robot state...")
+                
+                self.recorder.stop() # 에러 나도 녹음은 꺼야 함
+                if temp_wav_path and os.path.exists(temp_wav_path):
+                    os.remove(temp_wav_path)
+                    
                 self.striker.recover() # 에러 복구 및 정지 해제
                 time.sleep(2.0) # 복구 후 대기
                 continue # 다음 attempt로 자동 진행
@@ -188,6 +190,4 @@ class ExperimentRunner:
     def cleanup(self):
         if self.striker:
             self.striker.joint_move(self.initial_q)
-        if self.recorder:
-            self.recorder.stop()
         print(f"[Done] Log saved: {self.log_file_path}")
