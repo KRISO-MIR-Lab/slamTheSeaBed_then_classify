@@ -117,6 +117,7 @@ class ExperimentRunner:
         success_count = 0
         attempt_count = 0
         curr_impact_pos = self.cfg.impact_pos.copy()
+        curr_impact_x = curr_impact_pos[0]
         
         self.striker.joint_move(self.cfg.ready_q)
         
@@ -125,9 +126,17 @@ class ExperimentRunner:
             print(f"\n--- Attempt {attempt_count} (Success: {success_count}/{target_success_count}) ---")
 
             temp_wav_path = self.recorder.start(session_name="temp_recording")
+            # [핵심] 오디오 스트림이 실제로 살아서 데이터를 뱉을 때까지 로봇 대기
+            if not self.recorder.wait_for_first_packet(timeout=3.0):
+                print("⚠️ Audio Init Failed (Timeout). Restarting cycle...")
+                self.recorder.stop()
+                continue # 이번 루프 스킵하고 다시 시작
             
             try:
                 time.sleep(2.0) # 물리적 안정화 시간
+                curr_impact_pos[0] = curr_impact_x + np.random.uniform(-0.07, 0.05) # 흙 & 자갈 [-0.12, 0.10]
+                print(f"[Info] Moving to Impact Position: {curr_impact_pos[0]:.3f}, {curr_impact_pos[1]:.3f}, {curr_impact_pos[2]:.3f}")
+                
                 self.striker.move_to_ready(curr_impact_pos)
                 time.sleep(2.0) # 물리적 안정화 시간
 
@@ -141,31 +150,34 @@ class ExperimentRunner:
                 self.recorder.stop()
 
                 if isValid:
-                    filename_base = f"iter_{success_count:04d}"
+                    if os.path.exists(temp_wav_path):
+                        filename_base = f"iter_{success_count:04d}"
 
-                    final_audio_path = os.path.join(self.dirs["audio"], f"{filename_base}.wav")
-                    shutil.move(str(temp_wav_path), final_audio_path) # temp 파일을 최종 경로로 이동
-                    
-                    # 데이터 처리 및 로깅
-                    raw_data_array = np.array(raw_data)
-                    final_robot_path = os.path.join(self.dirs["robot"], f"{filename_base}.npy")
-                    # os.makedirs(os.path.dirname(raw_save_path), exist_ok=True)
-                    np.save(final_robot_path, raw_data_array)
-                    
-                    sr = self.recorder.meta.get('sample_rate', 0) or 0
-                    stiffness = stats['peak_force'] / stats['penetration_depth'] if stats['penetration_depth'] > 0.001 else 9999.0
+                        final_audio_path = os.path.join(self.dirs["audio"], f"{filename_base}.wav")
+                        shutil.move(str(temp_wav_path), final_audio_path) # temp 파일을 최종 경로로 이동
+                        
+                        # 데이터 처리 및 로깅 
+                        raw_data_array = np.array(raw_data)
+                        final_robot_path = os.path.join(self.dirs["robot"], f"{filename_base}.npy")
+                        # os.makedirs(os.path.dirname(raw_save_path), exist_ok=True)
+                        np.save(final_robot_path, raw_data_array)
+                        
+                        sr = self.recorder.meta.get('sample_rate', 0) or 0
+                        stiffness = stats['peak_force'] / stats['penetration_depth'] if stats['penetration_depth'] > 0.001 else 9999.0
 
-                    log_line = (
-                        f"{success_count+1},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
-                        f"{os.path.basename(final_audio_path)},{os.path.basename(final_robot_path)},{sr},"
-                        f"{stats['peak_force']:.2f},{stiffness:.2f},{stats['impact_z']:.4f},1\n"
-                    )
-                    
-                    with open(self.log_file_path, "a") as f:
-                        f.write(log_line)
+                        log_line = (
+                            f"{success_count+1},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
+                            f"{os.path.basename(final_audio_path)},{os.path.basename(final_robot_path)},{sr},"
+                            f"{stats['peak_force']:.2f},{stiffness:.2f},{stats['impact_z']:.4f},1\n"
+                        )
+                        
+                        with open(self.log_file_path, "a") as f:
+                            f.write(log_line)
 
-                    success_count += 1
-                    print(f"SUCCESS! -> Total Success: {success_count}")
+                        success_count += 1
+                        print(f"SUCCESS! -> Total Success: {success_count}")
+                    else:
+                        print(f"FAILED: Audio file not found after recording.")
                 else:
                     print(f"FAILED: Invalid Strike during internal logic.")
                     if os.path.exists(temp_wav_path):
