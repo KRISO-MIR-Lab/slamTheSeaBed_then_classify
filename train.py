@@ -1,10 +1,7 @@
 import os.path
 
 import numpy as np
-import torch
-import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader, TensorDataset
 from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import StandardScaler
 import librosa
@@ -29,7 +26,6 @@ fs = 121600 // 0.95
 n_fft = 2048
 hop_length = 512
 n_mels = 64
-
 
 def preprocess_audio(audio_data):
     mel_specs = []
@@ -58,7 +54,7 @@ X_robot_final = X_robot_scaled.transpose(0, 2, 1)
 print(f"Processed Robot Shape: {X_robot_final.shape}")
 
 # 4. 학습 준비 (K-Fold Validation 권장)
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+device = torch.device('cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')
 k_fold = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
 # 예시: 첫 번째 Fold에 대해서만 실행
@@ -93,7 +89,9 @@ optimizer = optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-4)
 
 # 학습 루프 (간소화)
 print("\nStart Training...")
-for epoch in range(100):  # Epoch 수는 데이터에 따라 조절
+epoch_len = 50
+
+for epoch in range(epoch_len):  # Epoch 수는 데이터에 따라 조절
     model.train()
     optimizer.zero_grad()
 
