@@ -237,6 +237,7 @@ class ExperimentRunner:
         success_count = 0
         attempt_count = 0
         aborted = False
+        abort_reason = ""
         curr_impact_pos = self.cfg.impact_pos.copy()
         curr_impact_x = curr_impact_pos[0]
         
@@ -307,13 +308,20 @@ class ExperimentRunner:
                         print(f"FAILED: Audio file not found after recording.")
                         self._log_failure(attempt_count, v, f_th, g_th, "audio_missing")
                 else:
-                    reason = "unexpected_contact" if stats.get('unexpected_contact') else "invalid_strike"
+                    if stats.get('unexpected_contact'):
+                        reason = "unexpected_contact"
+                    elif stats.get('baseline_exceeded'):
+                        reason = "baseline_force"
+                    else:
+                        reason = "invalid_strike"
                     print(f"FAILED: Invalid Strike during internal logic. ({reason})")
                     if os.path.exists(temp_wav_path):
                         os.remove(temp_wav_path)
                     self._log_failure(attempt_count, v, f_th, g_th, reason)
-                    if reason == "unexpected_contact":
+                    if reason in ("unexpected_contact", "baseline_force"):
                         # [안전] 무접촉이어야 하는데 닿았다 -> stop_z 가 틀렸을 수 있으므로 반복하지 않는다
+                        # 기준 힘이 임계값 이상이다 -> 다시 해도 같으므로 반복하지 않는다
+                        abort_reason = reason
                         aborted = True
                         break
 
@@ -331,7 +339,10 @@ class ExperimentRunner:
                 time.sleep(2.0) # 복구 후 대기
                 continue # 다음 attempt로 자동 진행
 
-        if aborted:
+        if aborted and abort_reason == "baseline_force":
+            print(f"\n[Abort] 접촉 전 기준 힘이 임계값 이상입니다 (attempt {attempt_count}). "
+                  f"엔드이펙터 질량 설정과 실제 장착물을 확인하세요.")
+        elif aborted:
             print(f"\n[Abort] Unexpected contact in no-contact mode at attempt {attempt_count}. "
                   f"stop_z({self.cfg.stop_z}) 와 지면 높이를 다시 확인하세요.")
         else:
@@ -394,6 +405,10 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
             striker.recover()
             time.sleep(2.0)
             continue
+
+        if stats.get('baseline_exceeded'):
+            print(f"[Abort] 접촉 전 기준 힘이 임계값 {f_th:.2f} N 이상이라 지면 측정을 중단합니다.")
+            break
 
         if not is_valid:
             print(f"FAILED: no valid surface detection at x = {x:.3f}")

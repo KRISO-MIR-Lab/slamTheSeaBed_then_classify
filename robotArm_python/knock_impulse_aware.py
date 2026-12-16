@@ -209,6 +209,8 @@ class ImpactAwareStriker:
         
         surface_z = -999.0 
         warmup = 100
+        baseline_sum, baseline_n, baseline_checked = 0.0, 0, False
+        baseline_fz, baseline_exceeded = 0.0, False
 
         try:
             while True:
@@ -235,7 +237,21 @@ class ImpactAwareStriker:
                     control.writeOnce(CartesianVelocities([0.0]*6))
                     warmup -= 1
                     prev_f_z = f_z
+                    baseline_sum += f_ext[2]
+                    baseline_n += 1
                     continue
+
+                # [기준 힘 검사] 하강 전(정지 상태) Fz 평균이 이미 힘 임계값 이상이면 힘 조건이
+                # 접촉 없이도 만족되어 오검출된다. 내려가지 않고 실패로 반환한다.
+                if not baseline_checked:
+                    baseline_checked = True
+                    baseline_fz = baseline_sum / max(baseline_n, 1)
+                    if abs(baseline_fz) >= f_threshold:
+                        baseline_exceeded = True
+                        debug_msg.append(f"[Abort] 접촉 전 기준 Fz = {baseline_fz:+.2f} N 가 힘 임계값 "
+                                         f"{f_threshold:.2f} N 이상입니다. 하강하지 않았습니다. "
+                                         f"(Desk 의 엔드이펙터 질량/무게중심 설정과 실제 장착물을 확인하세요)")
+                        break
 
                 # raw_data_log.append([now, f_z, cz, f_xy])
                 raw_data_log.append(row)
@@ -328,7 +344,9 @@ class ImpactAwareStriker:
                 'penetration_depth': pen_depth,
                 'contact_duration': duration,
                 'peak_force_xy': metrics['max_f_xy'],
-                'eff_mass': metrics['eff_mass']
+                'eff_mass': metrics['eff_mass'],
+                'baseline_fz': baseline_fz,
+                'baseline_exceeded': baseline_exceeded
             }
             return raw_data, final_stats, task_completed
 
