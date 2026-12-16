@@ -48,6 +48,11 @@ def build_parser():
                         help='준비 자세(ready_q, --yaw_deg 반영)로 올라가서 끝낸다. 녹음·기록 없음. '
                              '박스 교체 전이나 실행을 Ctrl+C 로 멈춘 뒤에 쓴다')
 
+    # 녹음 꼬리 길이
+    parser.add_argument('--post_wait', type=float, default=1.0,
+                        help='사이클이 끝난 뒤 녹음을 멈추기 전까지 기다리는 시간 [s] (기본 1.0 = 1차 실험과 동일). '
+                             '녹음이 충돌 직후에 끝나는 파일이 나오면 3.0 정도로 늘린다. 로봇 동작은 바뀌지 않는다')
+
     # 하강 깊이 제한 (충돌 실험용 안전장치)
     parser.add_argument('--min_z', type=float, default=None,
                         help='충돌 실험의 하강 깊이 제한 [m]: 충돌 감지 없이 EE 가 이 높이까지 내려오면 '
@@ -97,6 +102,8 @@ def check_args(parser, args):
             args.material = "nocontact"
     elif args.stop_z is not None:
         parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
+    if not (1.0 <= args.post_wait <= 10.0):
+        parser.error(f"--post_wait 는 1.0 ~ 10.0 초 사이여야 합니다: {args.post_wait}")
     if args.min_z is not None and (args.nocontact or is_background or args.park):
         parser.error("--min_z 는 충돌 실험과 지면 높이 측정에서만 씁니다")
     if not args.material:
@@ -136,6 +143,7 @@ def main():
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
         min_z=args.min_z,
+        post_wait_s=args.post_wait,
         base_yaw_deg=args.yaw_deg,
         audio_sample_rate=args.audio_sr,
         skip_pose_check=args.skip_pose_check,

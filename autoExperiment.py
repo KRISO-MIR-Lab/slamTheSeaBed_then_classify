@@ -135,6 +135,9 @@ class ExperimentConfig:
     mode: str = "impact"
     stop_z: float = None            # nocontact 모드의 최저 높이 [m] (지면 높이 z_s + 0.05)
     min_z: float = None             # impact 모드의 하강 깊이 제한 [m]. 감지 없이 여기까지 내려오면 후퇴 (None: 끔)
+    # 사이클이 끝난 뒤 녹음을 멈추기 전까지 기다리는 시간 [s]. 1.0 = 1차 실험과 동일.
+    # 스트림이 1~3 s 밀리면 그만큼 파일 끝이 잘리므로, 늘리면 충돌 뒤 구간이 잘리는 일을 줄일 수 있다.
+    post_wait_s: float = 1.0
 
 class ExperimentRunner:
     def __init__(self, config: ExperimentConfig):
@@ -300,7 +303,7 @@ class ExperimentRunner:
                 else:
                     raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th, min_z=self.cfg.min_z)
 
-                time.sleep(1.0)
+                time.sleep(self.cfg.post_wait_s)
                 self.recorder.stop()
 
                 if isValid:

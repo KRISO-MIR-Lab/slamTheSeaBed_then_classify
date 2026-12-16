@@ -13,11 +13,12 @@
 #   YAW_DEG    1번 조인트 회전 각도 [deg] (기본 90: 재실험 작업 자세)
 #   DATA_ROOT  저장 루트 (기본 <frankaTest 상위>/data_new)
 #   MIN_Z      충돌 실험의 하강 깊이 제한 [m] (run_exp.py --min_z). 박스 바닥보다 위로 잡는다. 기본: 끔
+#   POST_WAIT  사이클 뒤 녹음을 멈추기 전 대기 시간 [s] (run_exp.py --post_wait). 기본: 1.0 (1차 실험과 동일)
 
 set -u
 
 if [ "$#" -ne 7 ]; then
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 fi
 
@@ -30,6 +31,7 @@ CHECK_BLOCK="$SCRIPT_DIR/check_block.py"
 DATA_ROOT="${DATA_ROOT:-$(dirname "$SCRIPT_DIR")/data_new}"
 YAW_DEG="${YAW_DEG:-90}"
 MIN_Z="${MIN_Z:-}"
+POST_WAIT="${POST_WAIT:-}"
 read -r -a PY_CMD <<< "${PYTHON:-python3}"
 
 # 1차 실험과 같은 임계값 (바꾸지 않는다)
@@ -53,6 +55,13 @@ fi
 COMMON=(--block "$BLK" --material "$MATERIAL" --box_id "$BOX_ID"
         --force_base "$FORCE_BASE" --grad_slope "$GRAD_SLOPE"
         --yaw_deg "$YAW_DEG" --data_root "$DATA_ROOT")
+
+if [ -n "$POST_WAIT" ]; then
+    if ! [[ "$POST_WAIT" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        echo "POST_WAIT 는 초 단위 숫자여야 합니다: $POST_WAIT"; exit 1
+    fi
+    COMMON+=(--post_wait "$POST_WAIT")
+fi
 
 IMPACT_EXTRA=()
 if [ -n "$MIN_Z" ]; then
@@ -98,6 +107,7 @@ trap 'rm -f "$MARKER"' EXIT
 echo "블록 $BLK | 재질 $MATERIAL | 박스 $BOX_ID | z_s $Z_S (무접촉 stop_z $STOP_Z)"
 echo "속도 순서: ${VELS[*]} | yaw ${YAW_DEG} deg | 저장: $DATA_ROOT"
 echo "하강 깊이 제한: ${MIN_Z:-없음}"
+echo "녹음 꼬리 대기: ${POST_WAIT:-1.0} s"
 pause "박스 위치, 수위, 하이드로폰을 확인하세요."
 
 # ---- 1. 배경음 ----
