@@ -43,6 +43,11 @@ def build_parser():
     parser.add_argument('--stop_z', type=float, default=None,
                         help='무접촉 모드의 최저 EE 높이 [m] (측정한 지면 높이 z_s + 0.05)')
 
+    # 대기 자세로 이동
+    parser.add_argument('--park', action='store_true',
+                        help='준비 자세(ready_q, --yaw_deg 반영)로 올라가서 끝낸다. 녹음·기록 없음. '
+                             '박스 교체 전이나 실행을 Ctrl+C 로 멈춘 뒤에 쓴다')
+
     # 하강 깊이 제한 (충돌 실험용 안전장치)
     parser.add_argument('--min_z', type=float, default=None,
                         help='충돌 실험의 하강 깊이 제한 [m]: 충돌 감지 없이 EE 가 이 높이까지 내려오면 '
@@ -76,8 +81,10 @@ def check_args(parser, args):
     if args.samples < 1:
         parser.error("--samples 는 1 이상이어야 합니다")
     is_background = args.background is not None
-    if sum([args.nocontact, args.measure_surface, is_background]) > 1:
-        parser.error("--nocontact, --measure_surface, --background 는 한 번에 하나만 쓸 수 있습니다")
+    if sum([args.nocontact, args.measure_surface, is_background, args.park]) > 1:
+        parser.error("--nocontact, --measure_surface, --background, --park 는 한 번에 하나만 쓸 수 있습니다")
+    if args.park:
+        args.material = args.material or "park"
     if (args.measure_surface or is_background) and not (args.block and args.material):
         parser.error("--measure_surface / --background 에는 --block 과 --material 이 필요합니다")
     if is_background and args.background <= 0:
@@ -89,7 +96,7 @@ def check_args(parser, args):
             args.material = "nocontact"
     elif args.stop_z is not None:
         parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
-    if args.min_z is not None and (args.nocontact or args.measure_surface or is_background):
+    if args.min_z is not None and (args.nocontact or args.measure_surface or is_background or args.park):
         parser.error("--min_z 는 충돌 실험에서만 씁니다")
     if not args.material:
         parser.error("--material 이 필요합니다 (big_rock | gravel | sandy)")
@@ -101,7 +108,7 @@ def main():
 
     # 로봇/하이드로폰 라이브러리는 인자 확인 뒤에 불러온다
     from autoExperiment import (ExperimentConfig, ExperimentRunner, MATERIALS,
-                                measure_surface, record_background)
+                                measure_surface, record_background, park)
     if args.nocontact:
         start_z = float(ExperimentConfig.impact_pos[2])
         if not (0.0 < args.stop_z < start_z):
@@ -112,7 +119,7 @@ def main():
             parser.error(f"--min_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.min_z}")
     if args.nocontact:
         pass
-    elif args.material not in MATERIALS and not (args.measure_surface or args.background is not None):
+    elif args.material not in MATERIALS and not (args.measure_surface or args.background is not None or args.park):
         print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
     config = ExperimentConfig(
@@ -139,6 +146,10 @@ def main():
         sys.exit(0 if saved else 1)
 
     os.nice(-20) # 실시간성 확보
+
+    if args.park:
+        park(config)
+        sys.exit(0)
 
     if args.measure_surface:
         z_list = measure_surface(config)

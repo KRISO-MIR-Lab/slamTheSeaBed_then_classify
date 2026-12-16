@@ -431,6 +431,28 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     return z_list
 
 # -----------------------------------------------------------
+# 대기 자세로 이동 (녹음·기록 없음)
+# -----------------------------------------------------------
+def park(config: ExperimentConfig):
+    """
+    준비 자세(ready_q 를 base_yaw_deg 만큼 돌린 자세)로 관절 이동하고 그대로 끝낸다.
+    각 실행은 끝날 때 '시작했던 자세'로 돌아가므로, 박스를 바꾸기 전이나 실행을
+    Ctrl+C 로 멈춘 뒤에 이 명령으로 팔을 올려 두면 이후 실행도 준비 자세에서 시작하고 끝난다.
+    """
+    print(f"[Conn] Connecting Robot...")
+    striker = ImpactAwareStriker(config.robot_ip)
+    striker.set_base_yaw(config.base_yaw_deg)
+    state = striker.robot.read_once()
+    ready_q = yawed_q(config.ready_q, config.base_yaw_deg)
+    if not config.skip_pose_check:
+        check_joint1_start(state.q, ready_q, config.base_yaw_deg)
+    print(f"[Park] 현재 EE: x {state.O_T_EE[12]:.3f}, y {state.O_T_EE[13]:.3f}, z {state.O_T_EE[14]:.3f} m")
+    striker.joint_move(ready_q)
+    state = striker.robot.read_once()
+    print(f"[Park] 준비 자세 도착. EE: x {state.O_T_EE[12]:.3f}, y {state.O_T_EE[13]:.3f}, z {state.O_T_EE[14]:.3f} m"
+          f" | Fz {state.O_F_ext_hat_K[2]:+.2f} N")
+
+# -----------------------------------------------------------
 # 배경음 녹음 (로봇은 연결하지도 움직이지도 않음)
 # -----------------------------------------------------------
 def record_background(config: ExperimentConfig, seconds: float):
