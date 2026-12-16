@@ -149,7 +149,8 @@ class ImpactAwareStriker:
             del control
             self.recover()
 
-    def execute_nudge_cycle(self, tgt_vel, f_threshold=None, f_grad_limit=None):
+    def execute_nudge_cycle(self, tgt_vel, f_threshold=None, f_grad_limit=None, press=True):
+        """press=False 이면 충돌 감지 직후 누름 단계를 건너뛰고 바로 후퇴한다 (지면 높이 측정용)."""
         import time
         
         # 1. 제어 파라미터
@@ -247,7 +248,7 @@ class ImpactAwareStriker:
                     # 충돌 감지 조건
                     if (f_z > f_threshold) and (f_grad > f_grad_limit):
                         is_impacted = True
-                        is_pressing = True
+                        is_pressing = press
                         
                         surface_z = cz
                         metrics['impact_pos'] = [cx, cy, cz]
@@ -258,6 +259,12 @@ class ImpactAwareStriker:
                         
                         # [핵심] 멈추지 않고 Press 속도로 전환 (JerkLimiter가 부드럽게 연결)
                         target_v_z = PRESS_VELOCITY
+
+                        if not press:
+                            # 누름 없이 바로 후퇴
+                            is_retracting = True
+                            retract_v_target = RETRACT_VELOCITY
+                            target_v_z = RETRACT_VELOCITY
 
                 elif is_pressing:
                     # [State 2] 누르기 (Pressing)
@@ -314,6 +321,151 @@ class ImpactAwareStriker:
                 'contact_duration': duration,
                 'peak_force_xy': metrics['max_f_xy'],
                 'eff_mass': metrics['eff_mass']
+            }
+            return raw_data, final_stats, task_completed
+
+    def execute_nocontact_cycle(self, tgt_vel, stop_z, f_threshold=None, f_grad_limit=None):
+        """
+        무접촉 사이클: tgt_vel 로 하강하다가 EE z 가 stop_z 에 닿기 직전에 감속해
+        (최저점이 stop_z 가 되도록) 0.1 m/s 로 후퇴하고, stop_z + 0.05 를 넘으면 종료한다.
+        제어 설정(임피던스, 가속/저크 제한, 워밍업)과 반환 형식은 execute_nudge_cycle 과 같다.
+
+        하강 중 충돌 감지 조건(f_z > f_threshold and f_grad > f_grad_limit)이 만족되면
+        즉시 후퇴하고 stats['unexpected_contact']=True, task_completed=False 로 반환한다.
+        """
+        import time
+
+        SAFE_ACCEL = 2.0
+        SAFE_JERK = 800.0
+        RETRACT_VELOCITY = 0.1
+
+        if f_threshold is None: f_threshold = self.F_THRESHOLD
+        if f_grad_limit is None: f_grad_limit = self.F_GRAD_LIMIT
+
+        self.robot.set_collision_behavior(
+            [200.0]*7, [200.0]*7, [200.0]*6, [200.0]*6
+        )
+        self.robot.set_cartesian_impedance([2000.0, 2000.0, 1000.0, 200.0, 200.0, 200.0])
+
+        control = self.robot.start_cartesian_velocity_control(ControllerMode.CartesianImpedance)
+        jerk_limiter = JerkLimiter(SAFE_ACCEL, SAFE_JERK)
+
+        raw_data_log = []
+        metrics = {
+            'turn_pos': [0, 0, 0],      # 후퇴로 전환한 위치
+            'min_pos': [0, 0, 10.0],    # 실제 최저점
+            'max_f_z': 0.0,
+            'max_f_xy': 0.0,
+        }
+
+        is_descending = True
+        is_retracting = False
+        task_completed = False
+        unexpected_contact = False
+        debug_msg = []
+
+        current_v_z = 0.0
+        prev_f_z = 0.0
+        target_v_z = 0.0
+        retract_ref_z = stop_z
+        warmup = 100
+
+        try:
+            while True:
+                state, duration = control.readOnce()
+                now = time.time()
+                dt = 0.001  # 고정된 dt 사용
+
+                row = np.hstack([
+                    [now],
+                    state.O_T_EE[12:15],
+                    state.O_F_ext_hat_K,
+                    state.q,
+                    state.tau_ext_hat_filtered
+                ])
+
+                f_ext = state.O_F_ext_hat_K
+                f_z = abs(f_ext[2])
+                f_xy = np.sqrt(f_ext[0]**2 + f_ext[1]**2)
+                curr_pos = state.O_T_EE
+                cx, cy, cz = curr_pos[12], curr_pos[13], curr_pos[14]
+
+                if warmup > 0:
+                    control.writeOnce(CartesianVelocities([0.0]*6))
+                    warmup -= 1
+                    prev_f_z = f_z
+                    continue
+
+                raw_data_log.append(row)
+
+                f_grad = (f_z - prev_f_z) / dt
+                prev_f_z = f_z
+
+                if f_z > metrics['max_f_z']: metrics['max_f_z'] = f_z
+                if f_xy > metrics['max_f_xy']: metrics['max_f_xy'] = f_xy
+                if cz < metrics['min_pos'][2]: metrics['min_pos'] = [cx, cy, cz]
+
+                if is_descending:
+                    target_v_z = tgt_vel
+
+                    # 현재 명령 속도에서 멈추는 데 필요한 거리 (v^2 / 2a)
+                    brake_dist = (current_v_z ** 2) / (2.0 * SAFE_ACCEL)
+
+                    if (f_z > f_threshold) and (f_grad > f_grad_limit):
+                        # [안전] 닿으면 안 되는데 닿음 -> 즉시 후퇴
+                        unexpected_contact = True
+                        is_descending = False
+                        is_retracting = True
+                        retract_ref_z = cz
+                        metrics['turn_pos'] = [cx, cy, cz]
+                        target_v_z = RETRACT_VELOCITY
+                        debug_msg.append(f"!!! UNEXPECTED CONTACT !!! z: {cz:.4f}m, Force: {f_z:.1f}N")
+
+                    elif cz - stop_z <= brake_dist:
+                        is_descending = False
+                        is_retracting = True
+                        retract_ref_z = stop_z
+                        metrics['turn_pos'] = [cx, cy, cz]
+                        target_v_z = RETRACT_VELOCITY
+                        debug_msg.append(f"No-contact turn at z: {cz:.4f}m (stop_z: {stop_z:.4f}m)")
+
+                elif is_retracting:
+                    target_v_z = RETRACT_VELOCITY
+
+                    if cz > retract_ref_z + 0.05:
+                        is_retracting = False
+                        target_v_z = 0.0
+                        task_completed = not unexpected_contact
+
+                else:
+                    if abs(current_v_z) < 0.001: break
+
+                current_v_z, _ = jerk_limiter.update(current_v_z, target_v_z)
+                control.writeOnce(CartesianVelocities([0.0, 0.0, current_v_z, 0.0, 0.0, 0.0]))
+
+        except Exception as e:
+            print(f"Error during no-contact cycle: {e}")
+            task_completed = False
+        finally:
+            del control
+            self.recover()
+
+            for msg in debug_msg: print(msg)
+
+            raw_data = np.array(raw_data_log) if raw_data_log else np.empty((0, 24))
+            min_z = metrics['min_pos'][2]
+
+            final_stats = {
+                'peak_force': metrics['max_f_z'],       # 사이클 전체의 |Fz| 최대값
+                'impact_x': metrics['min_pos'][0],
+                'impact_y': metrics['min_pos'][1],
+                'impact_z': min_z,                      # 충돌이 없으므로 최저점 z
+                'penetration_depth': 0.0,
+                'contact_duration': 0.0,
+                'peak_force_xy': metrics['max_f_xy'],
+                'eff_mass': 0.0,
+                'turn_z': metrics['turn_pos'][2],
+                'unexpected_contact': unexpected_contact
             }
             return raw_data, final_stats, task_completed
 
