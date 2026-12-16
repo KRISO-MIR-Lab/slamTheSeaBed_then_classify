@@ -12,6 +12,7 @@
 #   PYTHON     실행할 파이썬 명령 (기본 python3)
 #   YAW_DEG    1번 조인트 회전 각도 [deg] (기본 90: 재실험 작업 자세)
 #   DATA_ROOT  저장 루트 (기본 <frankaTest 상위>/data_new)
+#   MIN_Z      충돌 실험의 하강 깊이 제한 [m] (run_exp.py --min_z). 박스 바닥보다 위로 잡는다. 기본: 끔
 
 set -u
 
@@ -28,6 +29,7 @@ RUN_EXP="$SCRIPT_DIR/run_exp.py"
 CHECK_BLOCK="$SCRIPT_DIR/check_block.py"
 DATA_ROOT="${DATA_ROOT:-$(dirname "$SCRIPT_DIR")/data_new}"
 YAW_DEG="${YAW_DEG:-90}"
+MIN_Z="${MIN_Z:-}"
 read -r -a PY_CMD <<< "${PYTHON:-python3}"
 
 # 1차 실험과 같은 임계값 (바꾸지 않는다)
@@ -51,6 +53,14 @@ fi
 COMMON=(--block "$BLK" --material "$MATERIAL" --box_id "$BOX_ID"
         --force_base "$FORCE_BASE" --grad_slope "$GRAD_SLOPE"
         --yaw_deg "$YAW_DEG" --data_root "$DATA_ROOT")
+
+IMPACT_EXTRA=()
+if [ -n "$MIN_Z" ]; then
+    if ! [[ "$MIN_Z" =~ ^0\.[0-9]+$ ]] || ! awk -v m="$MIN_Z" -v z="$Z_S" 'BEGIN { exit !(m < z) }'; then
+        echo "MIN_Z 는 Z_S($Z_S) 보다 낮은 미터 단위 소수여야 합니다: $MIN_Z"; exit 1
+    fi
+    IMPACT_EXTRA=(--min_z "$MIN_Z")
+fi
 
 pause() {
     echo
@@ -87,6 +97,7 @@ trap 'rm -f "$MARKER"' EXIT
 
 echo "블록 $BLK | 재질 $MATERIAL | 박스 $BOX_ID | z_s $Z_S (무접촉 stop_z $STOP_Z)"
 echo "속도 순서: ${VELS[*]} | yaw ${YAW_DEG} deg | 저장: $DATA_ROOT"
+echo "하강 깊이 제한: ${MIN_Z:-없음}"
 pause "박스 위치, 수위, 하이드로폰을 확인하세요."
 
 # ---- 1. 배경음 ----
@@ -111,7 +122,7 @@ step=3
 for V in "${VELS[@]}"; do
     pause "다음: 충돌 -${V} m/s x ${SAMPLES} (로봇이 움직입니다). 박스 상태를 확인하세요."
     run_step "${step}/5 충돌 -${V} m/s x ${SAMPLES}" \
-        --vels "-${V}" --samples "$SAMPLES" --name "${BLK}_${MATERIAL}_v${V}" "${COMMON[@]}" \
+        --vels "-${V}" --samples "$SAMPLES" --name "${BLK}_${MATERIAL}_v${V}" "${COMMON[@]}" "${IMPACT_EXTRA[@]}" \
         || ask_continue || exit 1
     step=$((step + 1))
 done

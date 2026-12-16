@@ -43,6 +43,11 @@ def build_parser():
     parser.add_argument('--stop_z', type=float, default=None,
                         help='무접촉 모드의 최저 EE 높이 [m] (측정한 지면 높이 z_s + 0.05)')
 
+    # 하강 깊이 제한 (충돌 실험용 안전장치)
+    parser.add_argument('--min_z', type=float, default=None,
+                        help='충돌 실험의 하강 깊이 제한 [m]: 충돌 감지 없이 EE 가 이 높이까지 내려오면 '
+                             '감속해 후퇴하고 실패(depth_limit)로 기록. 박스 바닥보다 위로 잡는다. 기본: 끔')
+
     # 지면 높이 측정 모드
     parser.add_argument('--measure_surface', action='store_true',
                         help='지면 높이 측정: x = 0.44, 0.50, 0.55 에서 -0.05 m/s 로 내려가 감지된 z 를 '
@@ -84,6 +89,8 @@ def check_args(parser, args):
             args.material = "nocontact"
     elif args.stop_z is not None:
         parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
+    if args.min_z is not None and (args.nocontact or args.measure_surface or is_background):
+        parser.error("--min_z 는 충돌 실험에서만 씁니다")
     if not args.material:
         parser.error("--material 이 필요합니다 (big_rock | gravel | sandy)")
 
@@ -99,6 +106,12 @@ def main():
         start_z = float(ExperimentConfig.impact_pos[2])
         if not (0.0 < args.stop_z < start_z):
             parser.error(f"--stop_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.stop_z}")
+    if args.min_z is not None:
+        start_z = float(ExperimentConfig.impact_pos[2])
+        if not (0.0 < args.min_z < start_z):
+            parser.error(f"--min_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.min_z}")
+    if args.nocontact:
+        pass
     elif args.material not in MATERIALS and not (args.measure_surface or args.background is not None):
         print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
@@ -114,6 +127,7 @@ def main():
         data_root=os.path.abspath(args.data_root) if args.data_root else "",
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
+        min_z=args.min_z,
         base_yaw_deg=args.yaw_deg,
         audio_sample_rate=args.audio_sr,
         skip_pose_check=args.skip_pose_check,

@@ -134,6 +134,7 @@ class ExperimentConfig:
     # 실행 모드: "impact"(기본, 1차 실험과 동일) | "nocontact"(무접촉 하강-후퇴)
     mode: str = "impact"
     stop_z: float = None            # nocontact 모드의 최저 높이 [m] (지면 높이 z_s + 0.05)
+    min_z: float = None             # impact 모드의 하강 깊이 제한 [m]. 감지 없이 여기까지 내려오면 후퇴 (None: 끔)
 
 class ExperimentRunner:
     def __init__(self, config: ExperimentConfig):
@@ -272,7 +273,7 @@ class ExperimentRunner:
                 if self.cfg.mode == "nocontact":
                     raw_data, stats, isValid = self.striker.execute_nocontact_cycle(v, self.cfg.stop_z, f_threshold=f_th, f_grad_limit=g_th)
                 else:
-                    raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
+                    raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th, min_z=self.cfg.min_z)
 
                 time.sleep(1.0)
                 self.recorder.stop()
@@ -312,6 +313,8 @@ class ExperimentRunner:
                         reason = "unexpected_contact"
                     elif stats.get('baseline_exceeded'):
                         reason = "baseline_force"
+                    elif stats.get('depth_limit'):
+                        reason = "depth_limit"
                     else:
                         reason = "invalid_strike"
                     print(f"FAILED: Invalid Strike during internal logic. ({reason})")

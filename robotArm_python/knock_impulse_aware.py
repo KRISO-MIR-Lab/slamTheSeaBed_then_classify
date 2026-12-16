@@ -157,8 +157,12 @@ class ImpactAwareStriker:
             del control
             self.recover()
 
-    def execute_nudge_cycle(self, tgt_vel, f_threshold=None, f_grad_limit=None, press=True):
-        """press=False 이면 충돌 감지 직후 누름 단계를 건너뛰고 바로 후퇴한다 (지면 높이 측정용)."""
+    def execute_nudge_cycle(self, tgt_vel, f_threshold=None, f_grad_limit=None, press=True, min_z=None):
+        """press=False 이면 충돌 감지 직후 누름 단계를 건너뛰고 바로 후퇴한다 (지면 높이 측정용).
+
+        min_z 를 주면 하강 깊이 제한이 켜진다: 충돌이 감지되지 않은 채 EE z 가 min_z 에 닿기 직전이면
+        (최저점이 min_z 가 되도록) 감속해 후퇴하고 stats['depth_limit']=True, task_completed=False 로 반환한다.
+        충돌 감지 조건과 누름·후퇴 동작은 바꾸지 않는다."""
         import time
         
         # 1. 제어 파라미터
@@ -211,6 +215,7 @@ class ImpactAwareStriker:
         warmup = 100
         baseline_sum, baseline_n, baseline_checked = 0.0, 0, False
         baseline_fz, baseline_exceeded = 0.0, False
+        depth_limited = False
 
         try:
             while True:
@@ -290,6 +295,21 @@ class ImpactAwareStriker:
                             retract_v_target = RETRACT_VELOCITY
                             target_v_z = RETRACT_VELOCITY
 
+                    # [깊이 제한] 감지 없이 min_z 근처까지 내려왔다 -> 지금 감속해야 최저점이 min_z
+                    elif (min_z is not None) and (cz - min_z <= (current_v_z ** 2) / (2.0 * SAFE_ACCEL)):
+                        depth_limited = True
+                        is_impacted = True      # 접근 상태 종료 (충돌로 기록하지는 않음)
+                        is_pressing = False
+                        is_retracting = True
+                        retract_v_target = RETRACT_VELOCITY
+                        target_v_z = RETRACT_VELOCITY
+                        surface_z = cz
+                        metrics['impact_pos'] = [cx, cy, cz]
+                        metrics['impact_time'] = now
+                        metrics['min_z'] = cz
+                        debug_msg.append(f"[Depth limit] 충돌 감지 없이 z = {cz:.4f} m 까지 내려와 후퇴합니다 "
+                                         f"(min_z {min_z:.4f} m, 이때 |Fz| {f_z:.1f} N).")
+
                 elif is_pressing:
                     # [State 2] 누르기 (Pressing)
                     # 별도의 복잡한 로직 없이 목표 속도만 유지 -> 로봇이 힘을 주며 밀고 들어감
@@ -330,6 +350,8 @@ class ImpactAwareStriker:
             del control
             self.recover()
             
+            if depth_limited:
+                task_completed = False
             for msg in debug_msg: print(msg)
 
             raw_data = np.array(raw_data_log) if raw_data_log else np.empty((0, 4))
@@ -346,7 +368,8 @@ class ImpactAwareStriker:
                 'peak_force_xy': metrics['max_f_xy'],
                 'eff_mass': metrics['eff_mass'],
                 'baseline_fz': baseline_fz,
-                'baseline_exceeded': baseline_exceeded
+                'baseline_exceeded': baseline_exceeded,
+                'depth_limit': depth_limited
             }
             return raw_data, final_stats, task_completed
 
