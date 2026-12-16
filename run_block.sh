@@ -128,6 +128,7 @@ BG_FILE=$(find "$DATA_ROOT/background" -maxdepth 1 -type f -newer "$MARKER" -nam
 
 echo "배경음 파일: ${BG_FILE:-없음}"
 echo "실험 폴더:"
+ATTEMPTS=0; SUCCESS=0; NOCONTACT_NAMES=()
 for d in "${RUN_DIRS[@]}"; do
     log="$d/event_timestamps.txt"
     if [ -f "$log" ]; then
@@ -135,14 +136,27 @@ for d in "${RUN_DIRS[@]}"; do
         ok=$(awk -F, 'NR > 1 && $11 == 1' "$log" | wc -l)
         echo "  ${d#"$DATA_ROOT"/}  (시도 $total, 성공 $ok, 실패 $((total - ok)))"
     else
+        total=0; ok=0
         echo "  ${d#"$DATA_ROOT"/}  (로그 없음)"
+    fi
+    if [[ "$(basename "$d")" == *"_NOCONTACT_${BLK}" ]]; then
+        NOCONTACT_NAMES+=("$(basename "$d")")
+    else
+        ATTEMPTS=$((ATTEMPTS + total)); SUCCESS=$((SUCCESS + ok))
     fi
 done
 
-if [ -f "$CHECK_BLOCK" ]; then
-    for d in "${RUN_DIRS[@]}"; do
-        "${PY_CMD[@]}" "$CHECK_BLOCK" "$d"
-    done
+# block_log.csv 에 옮겨 적을 값 (충돌 그룹 3개 합계, 무접촉 제외)
+echo
+echo "block_log.csv 용:"
+echo "  date=${START_TIME%% *}  start_time=${START_TIME##* }  end_time=${END_TIME##* }  z_s_mean=$Z_S"
+echo "  bg_file=$(basename "${BG_FILE:-}")"
+echo "  nocontact_files=${NOCONTACT_NAMES[*]:-}"
+echo "  attempts=$ATTEMPTS  success=$SUCCESS  fail=$((ATTEMPTS - SUCCESS))"
+
+if [ -f "$CHECK_BLOCK" ] && [ "${#RUN_DIRS[@]}" -gt 0 ]; then
+    "${PY_CMD[@]}" "$CHECK_BLOCK" "${RUN_DIRS[@]}" \
+        || echo "!!! 점검에서 문제가 표시된 샘플이 있습니다. 위 표의 '비고'를 확인하세요."
 else
-    echo "(check_block.py 가 아직 없어 점검은 건너뜁니다)"
+    echo "(check_block.py 가 없거나 실험 폴더가 없어 점검은 건너뜁니다)"
 fi
