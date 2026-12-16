@@ -30,6 +30,11 @@ def build_parser():
                         help='무접촉 모드: --vels 로 하강하다 --stop_z 에서 0.1 m/s 로 후퇴. <data_root>/nocontact/ 에 저장')
     parser.add_argument('--stop_z', type=float, default=None,
                         help='무접촉 모드의 최저 EE 높이 [m] (측정한 지면 높이 z_s + 0.05)')
+
+    # 지면 높이 측정 모드
+    parser.add_argument('--measure_surface', action='store_true',
+                        help='지면 높이 측정: x = 0.44, 0.50, 0.55 에서 -0.05 m/s 로 내려가 감지된 z 를 '
+                             '<data_root>/surface_log.csv 에 추가 (녹음 없음, --block/--material 필요)')
     return parser
 
 def check_args(parser, args):
@@ -42,6 +47,10 @@ def check_args(parser, args):
         parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
     if args.samples < 1:
         parser.error("--samples 는 1 이상이어야 합니다")
+    if args.nocontact and args.measure_surface:
+        parser.error("--nocontact, --measure_surface 는 한 번에 하나만 쓸 수 있습니다")
+    if args.measure_surface and not (args.block and args.material):
+        parser.error("--measure_surface 에는 --block 과 --material 이 필요합니다")
     if args.nocontact:
         if args.stop_z is None:
             parser.error("--nocontact 에는 --stop_z 가 필요합니다")
@@ -58,16 +67,14 @@ def main():
     check_args(parser, args)
 
     # 로봇/하이드로폰 라이브러리는 인자 확인 뒤에 불러온다
-    from autoExperiment import ExperimentConfig, ExperimentRunner, MATERIALS
+    from autoExperiment import ExperimentConfig, ExperimentRunner, MATERIALS, measure_surface
     if args.nocontact:
         start_z = float(ExperimentConfig.impact_pos[2])
         if not (0.0 < args.stop_z < start_z):
             parser.error(f"--stop_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.stop_z}")
-    elif args.material not in MATERIALS:
+    elif args.material not in MATERIALS and not args.measure_surface:
         print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
-    os.nice(-20) # 실시간성 확보
-    
     config = ExperimentConfig(
         experiment_name=args.name,
         target_velocities=args.vels,
@@ -81,7 +88,13 @@ def main():
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
     )
-    
+
+    os.nice(-20) # 실시간성 확보
+
+    if args.measure_surface:
+        z_list = measure_surface(config)
+        sys.exit(0 if len(z_list) == 3 else 1)
+
     runner = ExperimentRunner(config)
     print(f"[Info] Saving to: {runner.base_dir}")
     runner.setup_system()

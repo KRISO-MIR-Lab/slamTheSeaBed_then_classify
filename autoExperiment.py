@@ -266,3 +266,64 @@ class ExperimentRunner:
         if self.striker:
             self.striker.joint_move(self.initial_q)
         print(f"[Done] Log saved: {self.log_file_path}")
+
+# -----------------------------------------------------------
+# 지면 높이 측정 (오디오 녹음 없음)
+# -----------------------------------------------------------
+SURFACE_XS = (0.44, 0.50, 0.55)   # 측정 x 지점 [m], y = 0
+SURFACE_VEL = -0.05               # 측정 하강 속도 [m/s]
+
+def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
+    """
+    각 x 지점에서 vel 로 하강해 충돌이 감지된 z(stats['impact_z'])를 읽고, 누름 없이 바로 후퇴한다.
+    결과는 <data_root>/surface_log.csv 에 datetime, block, material, x, z_s 로 추가한다.
+    측정에 성공한 z_s 목록을 반환한다.
+    """
+    data_root = config.data_root or default_data_root()
+    os.makedirs(data_root, exist_ok=True)
+    log_path = os.path.join(data_root, "surface_log.csv")
+    if not os.path.exists(log_path):
+        with open(log_path, "w") as f:
+            f.write("datetime,block,material,x,z_s\n")
+
+    # 임계값 공식은 충돌 실험과 동일
+    f_th = config.force_base + (abs(vel)/0.05 - 1.0)*2.0
+    g_th = config.grad_slope * (abs(vel)/0.05)
+
+    print(f"[Conn] Connecting Robot...")
+    striker = ImpactAwareStriker(config.robot_ip)
+    initial_q = striker.robot.read_once().q
+    striker.joint_move(config.ready_q)
+
+    z_list = []
+    for x in xs:
+        pos = config.impact_pos.copy()
+        pos[0], pos[1] = x, 0.0
+        print(f"\n--- Surface point x = {x:.3f} ---")
+        try:
+            striker.move_to_ready(pos)
+            time.sleep(2.0) # 물리적 안정화 시간
+            _, stats, is_valid = striker.execute_nudge_cycle(vel, f_threshold=f_th, f_grad_limit=g_th, press=False)
+            time.sleep(1.0)
+        except Exception as e:
+            print(f"ERROR at x = {x:.3f}: {e}")
+            striker.recover()
+            time.sleep(2.0)
+            continue
+
+        if not is_valid:
+            print(f"FAILED: no valid surface detection at x = {x:.3f}")
+            continue
+
+        z_s = stats['impact_z']
+        z_list.append(z_s)
+        with open(log_path, "a") as f:
+            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')},{config.block},{config.material},{x:.3f},{z_s:.4f}\n")
+        print(f"z_s = {z_s:.4f} m")
+
+    striker.joint_move(initial_q)
+
+    print(f"\n[Surface] {len(z_list)}/{len(xs)} points measured -> {log_path}")
+    if z_list:
+        print(f"[Surface] z_s mean = {np.mean(z_list):.4f} m (min {np.min(z_list):.4f}, max {np.max(z_list):.4f})")
+    return z_list
