@@ -395,6 +395,32 @@ class ExperimentRunner:
 SURFACE_XS = (0.44, 0.50, 0.55)   # 측정 x 지점 [m], y = 0
 SURFACE_VEL = -0.05               # 측정 하강 속도 [m/s]
 
+def force_onset_height(raw_data, dev_n=2.5):
+    """
+    지면 측정 한 지점의 로봇 데이터에서 '힘이 붙기 시작한 높이'를 추정한다 (참고용, 감지 조건과 무관).
+
+    하강 초반(시작 높이보다 2~10 cm 아래) 구간의 Fz 중앙값을 기준으로 삼고, 그 구간 뒤에서 Fz 가 기준에서
+    dev_n [N] 넘게 벗어난 채로 hold 행(20 ms) 동안 유지되는 첫 지점의 z 를 돌려준다. 무른 모래처럼 힘 변화율
+    조건을 못 넘겨 감지가 안 되는 바닥에서도 표면 높이를 가늠할 수 있다. 구할 수 없으면 None.
+    반환: (z_onset, 기준 Fz, 최저점 z, 최대 |Fz|) 또는 None
+    """
+    hold = 20
+    a = np.asarray(raw_data)
+    if a.ndim != 2 or a.shape[0] < 300 or a.shape[1] < 7:
+        return None
+    z, fz = a[:, 3], a[:, 6]
+    i_low = int(np.argmin(z))
+    ref_rows = np.where((z[:i_low] < z[0] - 0.02) & (z[:i_low] > z[0] - 0.10))[0]
+    if len(ref_rows) < 100:
+        return None
+    ref = float(np.median(fz[ref_rows]))
+    over = np.abs(fz - ref) > dev_n
+    for j in range(int(ref_rows[-1]) + 1, i_low + 1):
+        if over[j:j + hold].all() and len(over[j:j + hold]) == hold:
+            return float(z[j]), ref, float(z[i_low]), float(np.abs(fz).max())
+    return None     # 최저점까지 힘이 붙지 않았다
+
+
 def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     """
     각 x 지점에서 vel 로 하강해 충돌이 감지된 z(stats['impact_z'])를 읽고, 누름 없이 바로 후퇴한다.
@@ -422,6 +448,11 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
         check_joint1_start(initial_q, ready_q, config.base_yaw_deg)
     striker.joint_move(ready_q)
 
+    # 각 지점의 로봇 데이터를 남긴다 (감지 실패 원인 확인용. surface_log.csv 형식은 그대로)
+    raw_dir = os.path.join(data_root, "surface_raw")
+    run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    onset_list = []
+
     z_list = []
     for x in xs:
         pos = config.impact_pos.copy()
@@ -431,7 +462,7 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
         try:
             striker.move_to_ready(pos)
             time.sleep(2.0) # 물리적 안정화 시간
-            _, stats, is_valid = striker.execute_nudge_cycle(vel, f_threshold=f_th, f_grad_limit=g_th, press=False,
+            raw_data, stats, is_valid = striker.execute_nudge_cycle(vel, f_threshold=f_th, f_grad_limit=g_th, press=False,
                                                                  min_z=config.min_z)
             time.sleep(1.0)
         except Exception as e:
@@ -439,6 +470,18 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
             striker.recover()
             time.sleep(2.0)
             continue
+
+        try:
+            if raw_data is not None and len(raw_data) > 0:
+                os.makedirs(raw_dir, exist_ok=True)
+                np.save(os.path.join(raw_dir, f"{run_tag}_{config.block}_x{x:.3f}.npy"), np.array(raw_data))
+                onset = force_onset_height(raw_data)
+                if onset is not None:
+                    onset_list.append(onset[0])
+                    print(f"[참고] 힘이 붙기 시작한 높이 z = {onset[0]:.4f} m "
+                          f"(하강 중 Fz {onset[1]:+.1f} N 에서 2.5 N 벗어난 곳), 최저점 {onset[2]:.4f} m, 최대 |Fz| {onset[3]:.1f} N")
+        except Exception as e:
+            print(f"[WARN] 지면 측정 로봇 데이터를 저장하지 못했습니다: {e}")
 
         if stats.get('baseline_exceeded'):
             print(f"[Abort] 접촉 전 기준 힘이 임계값 {f_th:.2f} N 이상이라 지면 측정을 중단합니다.")
@@ -463,6 +506,9 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     print(f"\n[Surface] {len(z_list)}/{len(xs)} points measured -> {log_path}")
     if z_list:
         print(f"[Surface] z_s mean = {np.mean(z_list):.4f} m (min {np.min(z_list):.4f}, max {np.max(z_list):.4f})")
+    if onset_list:
+        print(f"[Surface] 참고: 힘이 붙기 시작한 높이 평균 = {np.mean(onset_list):.4f} m ({len(onset_list)} 지점, "
+              f"min {np.min(onset_list):.4f}, max {np.max(onset_list):.4f}). 로봇 데이터: {raw_dir}")
     return z_list
 
 # -----------------------------------------------------------
