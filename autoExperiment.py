@@ -65,7 +65,8 @@ def check_joint1_start(current_q, target_q, yaw_deg):
         raise SystemExit(
             f"[Abort] 현재 1번 조인트 {np.degrees(current_q[0]):.1f} deg 가 작업 자세 "
             f"{np.degrees(target_q[0]):.1f} deg (--yaw_deg {yaw_deg:g}) 와 {np.degrees(diff):.1f} deg 차이납니다. "
-            f"로봇은 움직이지 않았습니다. --yaw_deg 값과 로봇 자세를 확인하세요.")
+            f"로봇은 움직이지 않았습니다. --yaw_deg 값과 로봇 자세를 확인하세요. "
+            f"(팔이 그만큼 돌아가도 안전하면 --skip_pose_check)")
 
 # -----------------------------------------------------------
 # 하이드로폰 샘플링 확인
@@ -127,6 +128,8 @@ class ExperimentConfig:
     # 1번 조인트를 정면 대비 왼쪽(+y 쪽)으로 돌린 각도 [deg]. 0 이면 1차 실험 자세.
     # ready_q/impact_q/impact_pos/impact_x_range 값은 그대로 두고 실행 시에만 돌려서 쓴다.
     base_yaw_deg: float = 0.0
+    # True 면 시작 시 1번 조인트 위치 검사를 건너뛴다 (팔이 크게 돌아가도 되는 것을 확인했을 때만)
+    skip_pose_check: bool = False
 
     # 실행 모드: "impact"(기본, 1차 실험과 동일) | "nocontact"(무접촉 하강-후퇴)
     mode: str = "impact"
@@ -171,7 +174,8 @@ class ExperimentRunner:
         self.striker.set_base_yaw(self.cfg.base_yaw_deg)
         self.initial_q = self.striker.robot.read_once().q
         try:
-            check_joint1_start(self.initial_q, yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg), self.cfg.base_yaw_deg)
+            if not self.cfg.skip_pose_check:
+                check_joint1_start(self.initial_q, yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg), self.cfg.base_yaw_deg)
         except SystemExit:
             shutil.rmtree(self.base_dir, ignore_errors=True)  # 방금 만든 빈 실험 폴더는 남기지 않는다
             raise
@@ -370,7 +374,8 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     striker.set_base_yaw(config.base_yaw_deg)
     initial_q = striker.robot.read_once().q
     ready_q = yawed_q(config.ready_q, config.base_yaw_deg)
-    check_joint1_start(initial_q, ready_q, config.base_yaw_deg)
+    if not config.skip_pose_check:
+        check_joint1_start(initial_q, ready_q, config.base_yaw_deg)
     striker.joint_move(ready_q)
 
     z_list = []

@@ -33,6 +33,9 @@ def build_parser():
     parser.add_argument('--yaw_deg', type=float, default=0.0,
                         help='1번 조인트를 정면 대비 왼쪽(+)으로 돌린 각도 [deg]. 0 = 1차 실험 자세. '
                              '90 이면 충돌 위치가 베이스 y축 방향(0, 0.5, 0.3)이 되고 무작위 범위도 y축을 따른다')
+    parser.add_argument('--skip_pose_check', action='store_true',
+                        help='시작 시 1번 조인트가 작업 자세에서 멀어도 중단하지 않는다. '
+                             '팔이 크게 돌아가므로 주변이 비어 있는 것을 확인한 경우에만 사용')
 
     # 무접촉(NOCONTACT) 모드
     parser.add_argument('--nocontact', action='store_true',
@@ -113,6 +116,7 @@ def main():
         stop_z=args.stop_z,
         base_yaw_deg=args.yaw_deg,
         audio_sample_rate=args.audio_sr,
+        skip_pose_check=args.skip_pose_check,
     )
 
     if args.background is not None:
