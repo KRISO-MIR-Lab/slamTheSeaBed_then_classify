@@ -401,7 +401,8 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
         try:
             striker.move_to_ready(pos)
             time.sleep(2.0) # 물리적 안정화 시간
-            _, stats, is_valid = striker.execute_nudge_cycle(vel, f_threshold=f_th, f_grad_limit=g_th, press=False)
+            _, stats, is_valid = striker.execute_nudge_cycle(vel, f_threshold=f_th, f_grad_limit=g_th, press=False,
+                                                                 min_z=config.min_z)
             time.sleep(1.0)
         except Exception as e:
             print(f"ERROR at x = {x:.3f}: {e}")
@@ -412,6 +413,10 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
         if stats.get('baseline_exceeded'):
             print(f"[Abort] 접촉 전 기준 힘이 임계값 {f_th:.2f} N 이상이라 지면 측정을 중단합니다.")
             break
+
+        if stats.get('depth_limit'):
+            print(f"FAILED: x = {x:.3f} 에서 min_z {config.min_z} m 까지 감지되지 않았습니다 (무른 바닥이거나 빈 자리).")
+            continue
 
         if not is_valid:
             print(f"FAILED: no valid surface detection at x = {x:.3f}")

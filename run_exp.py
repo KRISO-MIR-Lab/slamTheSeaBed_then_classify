@@ -51,7 +51,8 @@ def build_parser():
     # 하강 깊이 제한 (충돌 실험용 안전장치)
     parser.add_argument('--min_z', type=float, default=None,
                         help='충돌 실험의 하강 깊이 제한 [m]: 충돌 감지 없이 EE 가 이 높이까지 내려오면 '
-                             '감속해 후퇴하고 실패(depth_limit)로 기록. 박스 바닥보다 위로 잡는다. 기본: 끔')
+                             '감속해 후퇴하고 실패(depth_limit)로 기록. 박스 바닥보다 위로 잡는다. '
+                             '--measure_surface 에도 쓸 수 있다 (그 지점은 측정 실패로 처리). 기본: 끔')
 
     # 지면 높이 측정 모드
     parser.add_argument('--measure_surface', action='store_true',
@@ -96,8 +97,8 @@ def check_args(parser, args):
             args.material = "nocontact"
     elif args.stop_z is not None:
         parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
-    if args.min_z is not None and (args.nocontact or args.measure_surface or is_background or args.park):
-        parser.error("--min_z 는 충돌 실험에서만 씁니다")
+    if args.min_z is not None and (args.nocontact or is_background or args.park):
+        parser.error("--min_z 는 충돌 실험과 지면 높이 측정에서만 씁니다")
     if not args.material:
         parser.error("--material 이 필요합니다 (big_rock | gravel | sandy)")
 
