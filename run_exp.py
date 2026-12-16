@@ -1,10 +1,13 @@
-from autoExperiment import *
+import os
+import re
 import argparse
 
-def main():    
+NAME_PATTERN = re.compile(r'^[A-Za-z0-9_-]+$')
+
+def build_parser():
     parser = argparse.ArgumentParser(description="Franka Impact Data Collection")
     parser.add_argument('--vels', type=float, default=-0.1, 
-                        help='실험할 속도 리스트 (예: --vels -0.05 -0.1 -0.15)')
+                        help='하강 속도 [m/s], 음수 (예: --vels -0.1)')
     parser.add_argument('--samples', type=int, default=10, 
                         help='속도당 목표 유효 데이터 개수 (n)')
     parser.add_argument('--force_base', type=float, default=3)
@@ -12,7 +15,38 @@ def main():
     parser.add_argument('--name', type=str, default="Audio_Sync_Test", 
                         help='실험 이름 (폴더명 생성용)')
 
+    # 블록 메타데이터 (config.json에 기록)
+    parser.add_argument('--block', type=str, default="", help='블록 이름 (예: blk01)')
+    parser.add_argument('--material', type=str, default="",
+                        help='재질: big_rock | gravel | sandy. 그 외 이름은 <data_root>/extra/<material>/ 에 저장')
+    parser.add_argument('--box_id', type=str, default="", help='박스 이름 (예: box_R)')
+    parser.add_argument('--note', type=str, default="", help='자유 메모')
+    parser.add_argument('--data_root', type=str, default="",
+                        help='저장 루트 (기본값: <frankaTest 상위>/data_new)')
+    return parser
+
+def check_args(parser, args):
+    """하드웨어에 연결하기 전에 인자를 확인한다."""
+    for key in ('block', 'material', 'box_id', 'name'):
+        value = getattr(args, key)
+        if value and not NAME_PATTERN.match(value):
+            parser.error(f"--{key} 는 영문/숫자/_/- 만 쓸 수 있습니다: {value!r}")
+    if not (-0.5 <= args.vels < 0):
+        parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
+    if args.samples < 1:
+        parser.error("--samples 는 1 이상이어야 합니다")
+    if not args.material:
+        parser.error("--material 이 필요합니다 (big_rock | gravel | sandy)")
+
+def main():    
+    parser = build_parser()
     args = parser.parse_args()
+    check_args(parser, args)
+
+    # 로봇/하이드로폰 라이브러리는 인자 확인 뒤에 불러온다
+    from autoExperiment import ExperimentConfig, ExperimentRunner, MATERIALS
+    if args.material not in MATERIALS:
+        print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
     os.nice(-20) # 실시간성 확보
     
@@ -20,10 +54,16 @@ def main():
         experiment_name=args.name,
         target_velocities=args.vels,
         force_base=args.force_base,
-        grad_slope=args.grad_slope
+        grad_slope=args.grad_slope,
+        block=args.block,
+        material=args.material,
+        box_id=args.box_id,
+        note=args.note,
+        data_root=os.path.abspath(args.data_root) if args.data_root else "",
     )
     
     runner = ExperimentRunner(config)
+    print(f"[Info] Saving to: {runner.base_dir}")
     runner.setup_system()
     runner.run(target_success_count=args.samples)
 

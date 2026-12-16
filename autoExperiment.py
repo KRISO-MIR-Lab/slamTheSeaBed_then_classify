@@ -24,6 +24,23 @@ sys.path.append(os.path.join(current_dir, "Platform3_Stream_api_develop"))
 from Platform3_Stream_api_develop.audio_stream import AcousticSessionRecorder
 
 # -----------------------------------------------------------
+# 저장 경로 규칙
+# -----------------------------------------------------------
+# dataset_bringup.py가 재질 폴더를 이름순(big_rock=0, gravel=1, sandy=2)으로 읽으므로
+# 분류 대상 재질은 반드시 이 세 이름의 폴더에만 저장한다.
+MATERIALS = ("big_rock", "gravel", "sandy")
+
+def default_data_root():
+    return os.path.join(os.path.dirname(current_dir), 'data_new')
+
+def material_subdir(material):
+    """재질 이름 -> data_root 아래 하위 폴더."""
+    if material in MATERIALS or material == "nocontact":
+        return material
+    # 그 외(예: rock_in_gravel_box)는 재질 폴더와 섞이지 않게 extra/ 아래에 둔다
+    return os.path.join("extra", material if material else "unlabeled")
+
+# -----------------------------------------------------------
 # 설정 및 클래스 정의
 # -----------------------------------------------------------    
 @dataclass
@@ -45,6 +62,13 @@ class ExperimentConfig:
     force_base: float = 2.5         # 금속 4.0 ? 2.5
     grad_slope: float = 130.0       # 금속 110.0 흙 105
 
+    # 블록 메타데이터 (config.json에 함께 기록)
+    block: str = ""                 # 예: blk01
+    material: str = ""              # big_rock | gravel | sandy (그 외는 extra/ 아래 저장)
+    box_id: str = ""                # 예: box_R
+    note: str = ""
+    data_root: str = ""             # 비우면 <frankaTest 상위>/data_new
+
 class ExperimentRunner:
     def __init__(self, config: ExperimentConfig):
         self.cfg = config
@@ -52,7 +76,11 @@ class ExperimentRunner:
         self.recorder = None
         
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.base_dir = os.path.join(os.path.dirname(current_dir), 'data', f"{timestamp}_{self.cfg.experiment_name}")
+        if not self.cfg.data_root:
+            self.cfg.data_root = default_data_root()
+        # <data_root>/<material>/<timestamp>_<name>/ (그 아래 구조는 1차 실험과 동일)
+        self.base_dir = os.path.join(self.cfg.data_root, material_subdir(self.cfg.material),
+                                     f"{timestamp}_{self.cfg.experiment_name}")
         # self.save_dir = os.path.join(project_root, 'data', f"{timestamp}_{self.cfg.experiment_name}")
         # os.makedirs(self.save_dir, exist_ok=True)
         self.dirs = {
