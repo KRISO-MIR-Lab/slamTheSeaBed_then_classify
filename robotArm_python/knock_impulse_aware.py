@@ -203,6 +203,7 @@ class ImpactAwareStriker:
         is_pressing = False
         is_retracting = False
         task_completed = False 
+        error_msg = None   # 사이클 중 발생한 예외 내용 (진단 기록용)
         debug_msg = []
 
         # 제어 변수
@@ -345,6 +346,7 @@ class ImpactAwareStriker:
 
         except Exception as e:
             print(f"Error during strike: {e}")
+            error_msg = f"{type(e).__name__}: {e}"
             task_completed = False
         finally:
             del control
@@ -369,7 +371,8 @@ class ImpactAwareStriker:
                 'eff_mass': metrics['eff_mass'],
                 'baseline_fz': baseline_fz,
                 'baseline_exceeded': baseline_exceeded,
-                'depth_limit': depth_limited
+                'depth_limit': depth_limited,
+                'error': error_msg
             }
             return raw_data, final_stats, task_completed
 
@@ -411,6 +414,7 @@ class ImpactAwareStriker:
         is_retracting = False
         task_completed = False
         unexpected_contact = False
+        error_msg = None   # 사이클 중 발생한 예외 내용 (진단 기록용)
         debug_msg = []
 
         current_v_z = 0.0
@@ -494,6 +498,7 @@ class ImpactAwareStriker:
 
         except Exception as e:
             print(f"Error during no-contact cycle: {e}")
+            error_msg = f"{type(e).__name__}: {e}"
             task_completed = False
         finally:
             del control
@@ -514,7 +519,8 @@ class ImpactAwareStriker:
                 'peak_force_xy': metrics['max_f_xy'],
                 'eff_mass': 0.0,
                 'turn_z': metrics['turn_pos'][2],
-                'unexpected_contact': unexpected_contact
+                'unexpected_contact': unexpected_contact,
+                'error': error_msg
             }
             return raw_data, final_stats, task_completed
 

@@ -224,6 +224,31 @@ class ExperimentRunner:
         with open(self.log_file_path, "a") as f:
             f.write(line)
 
+    def _save_failure_detail(self, attempt, v, reason, stats=None, raw_data=None, error=None):
+        """실패한 시도의 진단 자료를 <실험 폴더>/failed/ 에 남긴다. 실험 동작과 기존 파일에는 영향이 없다.
+
+        failures.log 에 한 줄(시각, 시도 번호, 사유, 예외 내용)을 쓰고, 로봇 데이터가 있으면
+        attempt_XXXX.npy 로 저장한다. 여기서 생긴 오류는 경고만 출력하고 넘어간다."""
+        try:
+            fail_dir = os.path.join(self.base_dir, "failed")
+            os.makedirs(fail_dir, exist_ok=True)
+            stats = stats or {}
+            npy_name = ""
+            if raw_data is not None and len(raw_data) > 0:
+                npy_name = f"attempt_{attempt:04d}.npy"
+                np.save(os.path.join(fail_dir, npy_name), np.array(raw_data))
+            err = error if error is not None else stats.get('error')
+            err = " ".join(str(err).split()) if err else ""
+            fields = [
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"), f"attempt={attempt}", f"v={abs(v):.4f}", f"reason={reason}",
+                f"robot_file={npy_name}", f"impact_z={stats.get('impact_z', '')}", f"peak_force={stats.get('peak_force', '')}",
+                f"baseline_fz={stats.get('baseline_fz', '')}", f"error={err}",
+            ]
+            with open(os.path.join(fail_dir, "failures.log"), "a") as f:
+                f.write("\t".join(fields) + "\n")
+        except Exception as e:
+            print(f"[WARN] 실패 진단 자료를 저장하지 못했습니다: {e}")
+
     def run(self, target_success_count: int):
         print(f"\n[Start] Experiment Loop (Target Success: {target_success_count})")
 
@@ -321,6 +346,7 @@ class ExperimentRunner:
                     if os.path.exists(temp_wav_path):
                         os.remove(temp_wav_path)
                     self._log_failure(attempt_count, v, f_th, g_th, reason)
+                    self._save_failure_detail(attempt_count, v, reason, stats=stats, raw_data=raw_data)
                     if reason in ("unexpected_contact", "baseline_force"):
                         # [안전] 무접촉이어야 하는데 닿았다 -> stop_z 가 틀렸을 수 있으므로 반복하지 않는다
                         # 기준 힘이 임계값 이상이다 -> 다시 해도 같으므로 반복하지 않는다
@@ -337,6 +363,7 @@ class ExperimentRunner:
                 if temp_wav_path and os.path.exists(temp_wav_path):
                     os.remove(temp_wav_path)
                 self._log_failure(attempt_count, v, f_th, g_th, f"exception:{type(e).__name__}")
+                self._save_failure_detail(attempt_count, v, f"exception:{type(e).__name__}", error=f"{type(e).__name__}: {e}")
 
                 self.striker.recover() # 에러 복구 및 정지 해제
                 time.sleep(2.0) # 복구 후 대기
