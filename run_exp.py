@@ -25,6 +25,10 @@ def build_parser():
     parser.add_argument('--data_root', type=str, default="",
                         help='저장 루트 (기본값: <frankaTest 상위>/data_new)')
 
+    # 하이드로폰
+    parser.add_argument('--audio_sr', type=int, default=128000,
+                        help='하이드로폰 샘플링 기대값 [Hz]. 실제 값이 다르면 로봇을 움직이기 전에 중단 (0 = 검사 안 함)')
+
     # 작업 자세
     parser.add_argument('--yaw_deg', type=float, default=0.0,
                         help='1번 조인트를 정면 대비 왼쪽(+)으로 돌린 각도 [deg]. 0 = 1차 실험 자세. '
@@ -108,6 +112,7 @@ def main():
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
         base_yaw_deg=args.yaw_deg,
+        audio_sample_rate=args.audio_sr,
     )
 
     if args.background is not None:

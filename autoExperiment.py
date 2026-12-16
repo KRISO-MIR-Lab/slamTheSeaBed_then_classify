@@ -68,6 +68,31 @@ def check_joint1_start(current_q, target_q, yaw_deg):
             f"로봇은 움직이지 않았습니다. --yaw_deg 값과 로봇 자세를 확인하세요.")
 
 # -----------------------------------------------------------
+# 하이드로폰 샘플링 확인
+# -----------------------------------------------------------
+def probe_audio_sample_rate(recorder, expected_sr, timeout=5.0):
+    """
+    스트림을 잠깐 열어 장치의 실제 샘플링 주파수를 확인한다 (로봇을 움직이기 전에 호출).
+    데이터가 오지 않거나 expected_sr 와 다르면 SystemExit 로 중단한다. expected_sr 가 0 이면 검사하지 않는다.
+    """
+    if not expected_sr:
+        return None
+    temp_wav_path = recorder.start(session_name="sr_probe")
+    got_packet = recorder.wait_for_first_packet(timeout=timeout)
+    recorder.stop()
+    if temp_wav_path and os.path.exists(temp_wav_path):
+        os.remove(temp_wav_path)
+    if not got_packet:
+        raise SystemExit(f"[Abort] 하이드로폰({recorder.host_ip})에서 데이터가 오지 않습니다. "
+                         f"로봇은 움직이지 않았습니다. 연결을 확인하세요.")
+    actual_sr = recorder.meta.get('sample_rate')
+    if actual_sr != expected_sr:
+        raise SystemExit(f"[Abort] 하이드로폰 샘플링이 {actual_sr} Hz 입니다 (기대값 {expected_sr} Hz). "
+                         f"로봇은 움직이지 않았습니다. 장치의 파형 설정을 확인하세요.")
+    print(f"[Audio] Sample rate OK: {actual_sr} Hz")
+    return actual_sr
+
+# -----------------------------------------------------------
 # 설정 및 클래스 정의
 # -----------------------------------------------------------    
 @dataclass
@@ -95,6 +120,9 @@ class ExperimentConfig:
     box_id: str = ""                # 예: box_R
     note: str = ""
     data_root: str = ""             # 비우면 <frankaTest 상위>/data_new
+
+    # 하이드로폰 샘플링 주파수 기대값 [Hz]. 실제 값이 다르면 시작하지 않는다 (0 이면 검사 안 함).
+    audio_sample_rate: int = 128000
 
     # 1번 조인트를 정면 대비 왼쪽(+y 쪽)으로 돌린 각도 [deg]. 0 이면 1차 실험 자세.
     # ready_q/impact_q/impact_pos/impact_x_range 값은 그대로 두고 실행 시에만 돌려서 쓴다.
@@ -150,6 +178,11 @@ class ExperimentRunner:
         
         print(f"[Conn] Connecting Hydrophone...")
         self.recorder = AcousticSessionRecorder(self.cfg.hydrophone_ip, output_dir=self.base_dir)
+        try:
+            probe_audio_sample_rate(self.recorder, self.cfg.audio_sample_rate)
+        except SystemExit:
+            shutil.rmtree(self.base_dir, ignore_errors=True)  # 방금 만든 빈 실험 폴더는 남기지 않는다
+            raise
 
     def find_precise_impact_time(self, data_array, f_th, g_th):
         """
@@ -393,7 +426,14 @@ def record_background(config: ExperimentConfig, seconds: float):
 
     temp_wav_path = recorder.start(session_name=f"{config.block}_{config.material}_bg")
     final_path = None
-    if recorder.wait_for_first_packet(timeout=5.0):
+    got_packet = recorder.wait_for_first_packet(timeout=5.0)
+    actual_sr = recorder.meta.get('sample_rate')
+    if got_packet and config.audio_sample_rate and actual_sr != config.audio_sample_rate:
+        print(f"⚠️ 하이드로폰 샘플링이 {actual_sr} Hz 입니다 (기대값 {config.audio_sample_rate} Hz). 장치의 파형 설정을 확인하세요.")
+        recorder.stop()
+        if temp_wav_path and os.path.exists(temp_wav_path):
+            os.remove(temp_wav_path)
+    elif got_packet:
         print(f"[Background] Recording {seconds:.1f} s ...")
         time.sleep(seconds)
         recorder.stop()
