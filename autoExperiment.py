@@ -69,6 +69,10 @@ class ExperimentConfig:
     note: str = ""
     data_root: str = ""             # 비우면 <frankaTest 상위>/data_new
 
+    # 실행 모드: "impact"(기본, 1차 실험과 동일) | "nocontact"(무접촉 하강-후퇴)
+    mode: str = "impact"
+    stop_z: float = None            # nocontact 모드의 최저 높이 [m] (지면 높이 z_s + 0.05)
+
 class ExperimentRunner:
     def __init__(self, config: ExperimentConfig):
         self.cfg = config
@@ -79,7 +83,8 @@ class ExperimentRunner:
         if not self.cfg.data_root:
             self.cfg.data_root = default_data_root()
         # <data_root>/<material>/<timestamp>_<name>/ (그 아래 구조는 1차 실험과 동일)
-        self.base_dir = os.path.join(self.cfg.data_root, material_subdir(self.cfg.material),
+        subdir = "nocontact" if self.cfg.mode == "nocontact" else material_subdir(self.cfg.material)
+        self.base_dir = os.path.join(self.cfg.data_root, subdir,
                                      f"{timestamp}_{self.cfg.experiment_name}")
         # self.save_dir = os.path.join(project_root, 'data', f"{timestamp}_{self.cfg.experiment_name}")
         # os.makedirs(self.save_dir, exist_ok=True)
@@ -154,6 +159,7 @@ class ExperimentRunner:
 
         success_count = 0
         attempt_count = 0
+        aborted = False
         curr_impact_pos = self.cfg.impact_pos.copy()
         curr_impact_x = curr_impact_pos[0]
         
@@ -184,7 +190,10 @@ class ExperimentRunner:
                 self.striker.move_to_ready(curr_impact_pos)
                 time.sleep(2.0) # 물리적 안정화 시간
 
-                raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
+                if self.cfg.mode == "nocontact":
+                    raw_data, stats, isValid = self.striker.execute_nocontact_cycle(v, self.cfg.stop_z, f_threshold=f_th, f_grad_limit=g_th)
+                else:
+                    raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
 
                 time.sleep(1.0)
                 self.recorder.stop()
@@ -220,10 +229,15 @@ class ExperimentRunner:
                         print(f"FAILED: Audio file not found after recording.")
                         self._log_failure(attempt_count, v, f_th, g_th, "audio_missing")
                 else:
-                    print(f"FAILED: Invalid Strike during internal logic.")
+                    reason = "unexpected_contact" if stats.get('unexpected_contact') else "invalid_strike"
+                    print(f"FAILED: Invalid Strike during internal logic. ({reason})")
                     if os.path.exists(temp_wav_path):
                         os.remove(temp_wav_path)
-                    self._log_failure(attempt_count, v, f_th, g_th, "invalid_strike")
+                    self._log_failure(attempt_count, v, f_th, g_th, reason)
+                    if reason == "unexpected_contact":
+                        # [안전] 무접촉이어야 하는데 닿았다 -> stop_z 가 틀렸을 수 있으므로 반복하지 않는다
+                        aborted = True
+                        break
 
             except Exception as e:
                 # [중요] Reflex 등 libfranka 에러 발생 시 여기서 Catch
@@ -239,9 +253,14 @@ class ExperimentRunner:
                 time.sleep(2.0) # 복구 후 대기
                 continue # 다음 attempt로 자동 진행
 
-        print(f"\n[Done] Target dataset reached: {success_count} samples "
-              f"({attempt_count} attempts, {attempt_count - success_count} failed).")
+        if aborted:
+            print(f"\n[Abort] Unexpected contact in no-contact mode at attempt {attempt_count}. "
+                  f"stop_z({self.cfg.stop_z}) 와 지면 높이를 다시 확인하세요.")
+        else:
+            print(f"\n[Done] Target dataset reached: {success_count} samples "
+                  f"({attempt_count} attempts, {attempt_count - success_count} failed).")
         self.cleanup()
+        return not aborted
     
     def cleanup(self):
         if self.striker:

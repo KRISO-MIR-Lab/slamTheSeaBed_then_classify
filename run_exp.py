@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import argparse
 
 NAME_PATTERN = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -23,6 +24,12 @@ def build_parser():
     parser.add_argument('--note', type=str, default="", help='자유 메모')
     parser.add_argument('--data_root', type=str, default="",
                         help='저장 루트 (기본값: <frankaTest 상위>/data_new)')
+
+    # 무접촉(NOCONTACT) 모드
+    parser.add_argument('--nocontact', action='store_true',
+                        help='무접촉 모드: --vels 로 하강하다 --stop_z 에서 0.1 m/s 로 후퇴. <data_root>/nocontact/ 에 저장')
+    parser.add_argument('--stop_z', type=float, default=None,
+                        help='무접촉 모드의 최저 EE 높이 [m] (측정한 지면 높이 z_s + 0.05)')
     return parser
 
 def check_args(parser, args):
@@ -35,6 +42,13 @@ def check_args(parser, args):
         parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
     if args.samples < 1:
         parser.error("--samples 는 1 이상이어야 합니다")
+    if args.nocontact:
+        if args.stop_z is None:
+            parser.error("--nocontact 에는 --stop_z 가 필요합니다")
+        if not args.material:
+            args.material = "nocontact"
+    elif args.stop_z is not None:
+        parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
     if not args.material:
         parser.error("--material 이 필요합니다 (big_rock | gravel | sandy)")
 
@@ -45,7 +59,11 @@ def main():
 
     # 로봇/하이드로폰 라이브러리는 인자 확인 뒤에 불러온다
     from autoExperiment import ExperimentConfig, ExperimentRunner, MATERIALS
-    if args.material not in MATERIALS:
+    if args.nocontact:
+        start_z = float(ExperimentConfig.impact_pos[2])
+        if not (0.0 < args.stop_z < start_z):
+            parser.error(f"--stop_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.stop_z}")
+    elif args.material not in MATERIALS:
         print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
     os.nice(-20) # 실시간성 확보
@@ -60,12 +78,16 @@ def main():
         box_id=args.box_id,
         note=args.note,
         data_root=os.path.abspath(args.data_root) if args.data_root else "",
+        mode="nocontact" if args.nocontact else "impact",
+        stop_z=args.stop_z,
     )
     
     runner = ExperimentRunner(config)
     print(f"[Info] Saving to: {runner.base_dir}")
     runner.setup_system()
-    runner.run(target_success_count=args.samples)
+    ok = runner.run(target_success_count=args.samples)
+    if not ok:
+        sys.exit(2)
 
 if __name__ == "__main__":
     main()
