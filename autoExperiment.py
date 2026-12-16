@@ -103,14 +103,20 @@ class ExperimentRunner:
         
         return None, 0.0
 
+    def _log_failure(self, attempt, v, f_th, g_th, reason):
+        """실패한 시도를 성공 행과 같은 열 형식으로 기록한다 (Success_Flag=0, 파일명은 빈 값)."""
+        line = f"{attempt},{abs(v):.4f},{f_th:.2f},{g_th:.2f},,,,,,,0,{reason}\n"
+        with open(self.log_file_path, "a") as f:
+            f.write(line)
+
     def run(self, target_success_count: int):
         print(f"\n[Start] Experiment Loop (Target Success: {target_success_count})")
 
         header = (
             "Iter,Velocity,Thresh_F,Thresh_G,"
             "Audio_File,Robot_File,Sample_Rate,"
-            "Peak_Force,Stiffness_Approx,Impact_Z,Success_Flag\n"
-        )        
+            "Peak_Force,Stiffness_Approx,Impact_Z,Success_Flag,Fail_Reason\n"
+        )
         with open(self.log_file_path, "w") as f:
             f.write(header)
 
@@ -119,6 +125,11 @@ class ExperimentRunner:
         curr_impact_pos = self.cfg.impact_pos.copy()
         curr_impact_x = curr_impact_pos[0]
         
+        # 임계값은 한 번의 실행 동안 고정 (공식은 1차 실험과 동일)
+        v = self.cfg.target_velocities if self.cfg.target_velocities else -0.1
+        f_th = self.cfg.force_base + (abs(v)/0.05 - 1.0)*2.0
+        g_th = self.cfg.grad_slope * (abs(v)/0.05)
+
         self.striker.joint_move(self.cfg.ready_q)
         
         while success_count < target_success_count:
@@ -130,6 +141,7 @@ class ExperimentRunner:
             if not self.recorder.wait_for_first_packet(timeout=3.0):
                 print("⚠️ Audio Init Failed (Timeout). Restarting cycle...")
                 self.recorder.stop()
+                self._log_failure(attempt_count, v, f_th, g_th, "audio_init_timeout")
                 continue # 이번 루프 스킵하고 다시 시작
             
             try:
@@ -139,10 +151,6 @@ class ExperimentRunner:
                 
                 self.striker.move_to_ready(curr_impact_pos)
                 time.sleep(2.0) # 물리적 안정화 시간
-
-                v = self.cfg.target_velocities if self.cfg.target_velocities else -0.1
-                f_th = self.cfg.force_base + (abs(v)/0.05 - 1.0)*2.0
-                g_th = self.cfg.grad_slope * (abs(v)/0.05)
 
                 raw_data, stats, isValid = self.striker.execute_nudge_cycle(v, f_threshold=f_th, f_grad_limit=g_th)
 
@@ -166,9 +174,9 @@ class ExperimentRunner:
                         stiffness = stats['peak_force'] / stats['penetration_depth'] if stats['penetration_depth'] > 0.001 else 9999.0
 
                         log_line = (
-                            f"{success_count+1},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
+                            f"{attempt_count},{abs(v):.4f},{f_th:.2f},{g_th:.2f},"
                             f"{os.path.basename(final_audio_path)},{os.path.basename(final_robot_path)},{sr},"
-                            f"{stats['peak_force']:.2f},{stiffness:.2f},{stats['impact_z']:.4f},1\n"
+                            f"{stats['peak_force']:.2f},{stiffness:.2f},{stats['impact_z']:.4f},1,\n"
                         )
                         
                         with open(self.log_file_path, "a") as f:
@@ -178,10 +186,12 @@ class ExperimentRunner:
                         print(f"SUCCESS! -> Total Success: {success_count}")
                     else:
                         print(f"FAILED: Audio file not found after recording.")
+                        self._log_failure(attempt_count, v, f_th, g_th, "audio_missing")
                 else:
                     print(f"FAILED: Invalid Strike during internal logic.")
                     if os.path.exists(temp_wav_path):
                         os.remove(temp_wav_path)
+                    self._log_failure(attempt_count, v, f_th, g_th, "invalid_strike")
 
             except Exception as e:
                 # [중요] Reflex 등 libfranka 에러 발생 시 여기서 Catch
@@ -191,12 +201,14 @@ class ExperimentRunner:
                 self.recorder.stop() # 에러 나도 녹음은 꺼야 함
                 if temp_wav_path and os.path.exists(temp_wav_path):
                     os.remove(temp_wav_path)
-                    
+                self._log_failure(attempt_count, v, f_th, g_th, f"exception:{type(e).__name__}")
+
                 self.striker.recover() # 에러 복구 및 정지 해제
                 time.sleep(2.0) # 복구 후 대기
                 continue # 다음 attempt로 자동 진행
 
-        print(f"\n[Done] Target dataset reached: {success_count} samples.")
+        print(f"\n[Done] Target dataset reached: {success_count} samples "
+              f"({attempt_count} attempts, {attempt_count - success_count} failed).")
         self.cleanup()
     
     def cleanup(self):
