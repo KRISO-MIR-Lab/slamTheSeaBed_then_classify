@@ -147,7 +147,10 @@ class MotionGenerator:
         self.time += duration_sec
 
         if not self.initialized:
-            self.q_start = np.array(robot_state.q)
+            # 시작점은 측정값 q 가 아니라 로봇 내부 목표값 q_d (libfranka C++ 예제와 동일).
+            # q 로 시작하면 첫 명령이 q_d 에서 |q - q_d| 만큼 튀어
+            # joint_motion_generator_acceleration_discontinuity 반사가 날 수 있다.
+            self.q_start = np.array(robot_state.q_d)
             self.delta_q = self.q_goal - self.q_start
             self.calculate_synchronized_values()
             self.initialized = True
