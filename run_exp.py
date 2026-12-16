@@ -35,6 +35,12 @@ def build_parser():
     parser.add_argument('--measure_surface', action='store_true',
                         help='지면 높이 측정: x = 0.44, 0.50, 0.55 에서 -0.05 m/s 로 내려가 감지된 z 를 '
                              '<data_root>/surface_log.csv 에 추가 (녹음 없음, --block/--material 필요)')
+
+    # 배경음 녹음 모드
+    parser.add_argument('--background', type=float, default=None, metavar='SEC',
+                        help='배경음 녹음: 로봇은 움직이지 않고 하이드로폰만 SEC 초 녹음해 '
+                             '<data_root>/background/<block>_<material>_bg_<timestamp>.wav 로 저장 '
+                             '(--block/--material 필요)')
     return parser
 
 def check_args(parser, args):
@@ -47,10 +53,13 @@ def check_args(parser, args):
         parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
     if args.samples < 1:
         parser.error("--samples 는 1 이상이어야 합니다")
-    if args.nocontact and args.measure_surface:
-        parser.error("--nocontact, --measure_surface 는 한 번에 하나만 쓸 수 있습니다")
-    if args.measure_surface and not (args.block and args.material):
-        parser.error("--measure_surface 에는 --block 과 --material 이 필요합니다")
+    is_background = args.background is not None
+    if sum([args.nocontact, args.measure_surface, is_background]) > 1:
+        parser.error("--nocontact, --measure_surface, --background 는 한 번에 하나만 쓸 수 있습니다")
+    if (args.measure_surface or is_background) and not (args.block and args.material):
+        parser.error("--measure_surface / --background 에는 --block 과 --material 이 필요합니다")
+    if is_background and args.background <= 0:
+        parser.error("--background 는 0 보다 큰 초 단위 값이어야 합니다")
     if args.nocontact:
         if args.stop_z is None:
             parser.error("--nocontact 에는 --stop_z 가 필요합니다")
@@ -67,12 +76,13 @@ def main():
     check_args(parser, args)
 
     # 로봇/하이드로폰 라이브러리는 인자 확인 뒤에 불러온다
-    from autoExperiment import ExperimentConfig, ExperimentRunner, MATERIALS, measure_surface
+    from autoExperiment import (ExperimentConfig, ExperimentRunner, MATERIALS,
+                                measure_surface, record_background)
     if args.nocontact:
         start_z = float(ExperimentConfig.impact_pos[2])
         if not (0.0 < args.stop_z < start_z):
             parser.error(f"--stop_z 는 0 과 시작 높이 {start_z} m 사이여야 합니다: {args.stop_z}")
-    elif args.material not in MATERIALS and not args.measure_surface:
+    elif args.material not in MATERIALS and not (args.measure_surface or args.background is not None):
         print(f"[Info] material '{args.material}' 은 {MATERIALS} 가 아니므로 extra/ 아래에 저장합니다.")
 
     config = ExperimentConfig(
@@ -88,6 +98,11 @@ def main():
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
     )
+
+    if args.background is not None:
+        # 로봇을 쓰지 않으므로 실시간 우선순위도 필요 없다
+        saved = record_background(config, args.background)
+        sys.exit(0 if saved else 1)
 
     os.nice(-20) # 실시간성 확보
 

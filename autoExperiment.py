@@ -327,3 +327,48 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     if z_list:
         print(f"[Surface] z_s mean = {np.mean(z_list):.4f} m (min {np.min(z_list):.4f}, max {np.max(z_list):.4f})")
     return z_list
+
+# -----------------------------------------------------------
+# 배경음 녹음 (로봇은 연결하지도 움직이지도 않음)
+# -----------------------------------------------------------
+def record_background(config: ExperimentConfig, seconds: float):
+    """
+    하이드로폰만 seconds 초 동안 녹음해
+    <data_root>/background/<block>_<material>_bg_<timestamp>.wav 로 저장한다.
+    저장한 파일 경로를 반환하고, 실패하면 None 을 반환한다.
+    """
+    import wave
+
+    data_root = config.data_root or default_data_root()
+    bg_dir = os.path.join(data_root, "background")
+
+    print(f"[Conn] Connecting Hydrophone...")
+    recorder = AcousticSessionRecorder(config.hydrophone_ip, output_dir=bg_dir)
+
+    temp_wav_path = recorder.start(session_name=f"{config.block}_{config.material}_bg")
+    final_path = None
+    if recorder.wait_for_first_packet(timeout=5.0):
+        print(f"[Background] Recording {seconds:.1f} s ...")
+        time.sleep(seconds)
+        recorder.stop()
+        if temp_wav_path and os.path.exists(temp_wav_path):
+            final_path = os.path.join(bg_dir, os.path.basename(temp_wav_path))
+            shutil.move(str(temp_wav_path), final_path)
+    else:
+        print("⚠️ Audio Init Failed (Timeout).")
+        recorder.stop()
+
+    # 녹음기가 만든 임시 폴더(audio_wavs)는 비어 있으면 지운다
+    try:
+        os.rmdir(str(recorder.output_dir))
+    except OSError:
+        pass
+
+    if final_path is None:
+        print("[Background] FAILED: no audio file was saved.")
+        return None
+
+    with wave.open(final_path, 'rb') as wf:
+        sr, n = wf.getframerate(), wf.getnframes()
+    print(f"[Background] Saved: {final_path} ({n / sr:.1f} s, {sr} Hz)")
+    return final_path
