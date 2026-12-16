@@ -25,6 +25,11 @@ def build_parser():
     parser.add_argument('--data_root', type=str, default="",
                         help='저장 루트 (기본값: <frankaTest 상위>/data_new)')
 
+    # 작업 자세
+    parser.add_argument('--yaw_deg', type=float, default=0.0,
+                        help='1번 조인트를 정면 대비 왼쪽(+)으로 돌린 각도 [deg]. 0 = 1차 실험 자세. '
+                             '90 이면 충돌 위치가 베이스 y축 방향(0, 0.5, 0.3)이 되고 무작위 범위도 y축을 따른다')
+
     # 무접촉(NOCONTACT) 모드
     parser.add_argument('--nocontact', action='store_true',
                         help='무접촉 모드: --vels 로 하강하다 --stop_z 에서 0.1 m/s 로 후퇴. <data_root>/nocontact/ 에 저장')
@@ -54,6 +59,8 @@ def check_args(parser, args):
         parser.error(f"--name 은 영문/숫자/_/-/. 만 쓸 수 있습니다: {args.name!r}")
     if not (-0.5 <= args.vels < 0):
         parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
+    if abs(args.yaw_deg) > 150:
+        parser.error(f"--yaw_deg 는 -150 ~ 150 범위여야 합니다 (1번 조인트 한계): {args.yaw_deg}")
     if args.samples < 1:
         parser.error("--samples 는 1 이상이어야 합니다")
     is_background = args.background is not None
@@ -100,6 +107,7 @@ def main():
         data_root=os.path.abspath(args.data_root) if args.data_root else "",
         mode="nocontact" if args.nocontact else "impact",
         stop_z=args.stop_z,
+        base_yaw_deg=args.yaw_deg,
     )
 
     if args.background is not None:

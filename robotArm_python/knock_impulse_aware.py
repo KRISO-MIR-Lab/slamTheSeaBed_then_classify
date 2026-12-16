@@ -66,6 +66,14 @@ class ImpactAwareStriker:
 
         self.TARGET_QUAT = R.from_euler('xyz', [np.pi, 0, 0])
 
+    def set_base_yaw(self, yaw_deg):
+        """
+        1번 조인트를 yaw_deg 만큼 돌린 자세에서 작업할 때, 목표 EE 자세도 베이스 z축으로 같이 돌린다.
+        (돌리지 않으면 move_to_ready 가 EE 를 원래 방향으로 되돌리느라 다른 조인트가 움직인다.)
+        yaw_deg = 0 이면 기존과 동일.
+        """
+        self.TARGET_QUAT = R.from_euler('z', yaw_deg, degrees=True) * R.from_euler('xyz', [np.pi, 0, 0])
+
     def get_effective_mass_z(self, state):
         """
         Z축 방향의 Operational Space Effective Mass(유효 질량) 계산

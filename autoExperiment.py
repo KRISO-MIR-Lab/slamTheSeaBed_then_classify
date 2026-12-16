@@ -41,6 +41,33 @@ def material_subdir(material):
     return os.path.join("extra", material if material else "unlabeled")
 
 # -----------------------------------------------------------
+# 작업 자세 회전 (1번 조인트를 정면에서 돌려 놓고 실험하는 경우)
+# -----------------------------------------------------------
+# 위치와 자세는 모두 1차 실험 기준(정면, x축 방향)으로 정의하고,
+# 실제 로봇에 보낼 때만 베이스 z축으로 base_yaw_deg 만큼 돌린다.
+JOINT1_START_TOLERANCE = 0.5   # [rad] 시작 시 1번 조인트가 작업 자세에서 이보다 멀면 움직이지 않는다
+
+def rotate_about_base_z(pos, yaw_deg):
+    yaw = np.radians(yaw_deg)
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([c*pos[0] - s*pos[1], s*pos[0] + c*pos[1], pos[2]])
+
+def yawed_q(q, yaw_deg):
+    """관절 자세에서 1번 조인트만 yaw_deg 만큼 돌린다."""
+    q = list(q)
+    q[0] += np.radians(yaw_deg)
+    return tuple(q)
+
+def check_joint1_start(current_q, target_q, yaw_deg):
+    """현재 1번 조인트가 작업 자세와 크게 다르면 팔이 크게 휘둘러지므로 움직이기 전에 중단한다."""
+    diff = abs(current_q[0] - target_q[0])
+    if diff > JOINT1_START_TOLERANCE:
+        raise SystemExit(
+            f"[Abort] 현재 1번 조인트 {np.degrees(current_q[0]):.1f} deg 가 작업 자세 "
+            f"{np.degrees(target_q[0]):.1f} deg (--yaw_deg {yaw_deg:g}) 와 {np.degrees(diff):.1f} deg 차이납니다. "
+            f"로봇은 움직이지 않았습니다. --yaw_deg 값과 로봇 자세를 확인하세요.")
+
+# -----------------------------------------------------------
 # 설정 및 클래스 정의
 # -----------------------------------------------------------    
 @dataclass
@@ -68,6 +95,10 @@ class ExperimentConfig:
     box_id: str = ""                # 예: box_R
     note: str = ""
     data_root: str = ""             # 비우면 <frankaTest 상위>/data_new
+
+    # 1번 조인트를 정면 대비 왼쪽(+y 쪽)으로 돌린 각도 [deg]. 0 이면 1차 실험 자세.
+    # ready_q/impact_q/impact_pos/impact_x_range 값은 그대로 두고 실행 시에만 돌려서 쓴다.
+    base_yaw_deg: float = 0.0
 
     # 실행 모드: "impact"(기본, 1차 실험과 동일) | "nocontact"(무접촉 하강-후퇴)
     mode: str = "impact"
@@ -100,13 +131,22 @@ class ExperimentRunner:
         
         cfg_dict = asdict(self.cfg)
         cfg_dict['impact_pos'] = [float(p) for p in self.cfg.impact_pos]  # dataclass 필드가 아니라 따로 기록
+        # 실제 로봇 베이스 좌표계에서의 값 (base_yaw_deg 적용 후)
+        cfg_dict['impact_pos_base'] = [round(float(p), 6) for p in rotate_about_base_z(self.cfg.impact_pos, self.cfg.base_yaw_deg)]
+        cfg_dict['ready_q_base'] = [round(float(q), 6) for q in yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg)]
         with open(os.path.join(self.base_dir, 'config.json'), 'w') as f:
             json.dump(cfg_dict, f, indent=4)
 
     def setup_system(self):
         print(f"[Conn] Connecting Robot...")
         self.striker = ImpactAwareStriker(self.cfg.robot_ip)
+        self.striker.set_base_yaw(self.cfg.base_yaw_deg)
         self.initial_q = self.striker.robot.read_once().q
+        try:
+            check_joint1_start(self.initial_q, yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg), self.cfg.base_yaw_deg)
+        except SystemExit:
+            shutil.rmtree(self.base_dir, ignore_errors=True)  # 방금 만든 빈 실험 폴더는 남기지 않는다
+            raise
         
         print(f"[Conn] Connecting Hydrophone...")
         self.recorder = AcousticSessionRecorder(self.cfg.hydrophone_ip, output_dir=self.base_dir)
@@ -168,7 +208,7 @@ class ExperimentRunner:
         f_th = self.cfg.force_base + (abs(v)/0.05 - 1.0)*2.0
         g_th = self.cfg.grad_slope * (abs(v)/0.05)
 
-        self.striker.joint_move(self.cfg.ready_q)
+        self.striker.joint_move(yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg))
         
         while success_count < target_success_count:
             attempt_count += 1
@@ -185,9 +225,10 @@ class ExperimentRunner:
             try:
                 time.sleep(2.0) # 물리적 안정화 시간
                 curr_impact_pos[0] = curr_impact_x + np.random.uniform(*self.cfg.impact_x_range)
-                print(f"[Info] Moving to Impact Position: {curr_impact_pos[0]:.3f}, {curr_impact_pos[1]:.3f}, {curr_impact_pos[2]:.3f}")
+                target_pos = rotate_about_base_z(curr_impact_pos, self.cfg.base_yaw_deg)
+                print(f"[Info] Moving to Impact Position: {target_pos[0]:.3f}, {target_pos[1]:.3f}, {target_pos[2]:.3f}")
                 
-                self.striker.move_to_ready(curr_impact_pos)
+                self.striker.move_to_ready(target_pos)
                 time.sleep(2.0) # 물리적 안정화 시간
 
                 if self.cfg.mode == "nocontact":
@@ -276,6 +317,7 @@ SURFACE_VEL = -0.05               # 측정 하강 속도 [m/s]
 def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
     """
     각 x 지점에서 vel 로 하강해 충돌이 감지된 z(stats['impact_z'])를 읽고, 누름 없이 바로 후퇴한다.
+    x 는 1차 실험 기준 좌표이며, base_yaw_deg 가 있으면 실제 위치는 베이스 z축으로 그만큼 돌린 곳이다.
     결과는 <data_root>/surface_log.csv 에 datetime, block, material, x, z_s 로 추가한다.
     측정에 성공한 z_s 목록을 반환한다.
     """
@@ -292,14 +334,18 @@ def measure_surface(config: ExperimentConfig, xs=SURFACE_XS, vel=SURFACE_VEL):
 
     print(f"[Conn] Connecting Robot...")
     striker = ImpactAwareStriker(config.robot_ip)
+    striker.set_base_yaw(config.base_yaw_deg)
     initial_q = striker.robot.read_once().q
-    striker.joint_move(config.ready_q)
+    ready_q = yawed_q(config.ready_q, config.base_yaw_deg)
+    check_joint1_start(initial_q, ready_q, config.base_yaw_deg)
+    striker.joint_move(ready_q)
 
     z_list = []
     for x in xs:
         pos = config.impact_pos.copy()
         pos[0], pos[1] = x, 0.0
-        print(f"\n--- Surface point x = {x:.3f} ---")
+        pos = rotate_about_base_z(pos, config.base_yaw_deg)
+        print(f"\n--- Surface point x = {x:.3f} (base: {pos[0]:.3f}, {pos[1]:.3f}) ---")
         try:
             striker.move_to_ready(pos)
             time.sleep(2.0) # 물리적 안정화 시간
