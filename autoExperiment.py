@@ -38,6 +38,8 @@ class ExperimentConfig:
 
     # ready_pos = np.array([0.45, 0.0, 0.5])
     impact_pos = np.array([0.5, 0.0, 0.3]) # 0.35
+    # 충돌 x 위치 무작위 오프셋 범위 [m] (impact_pos[0] 기준). 세 재질 모두 동일하게 사용.
+    impact_x_range: tuple = (-0.07, 0.05)
     
     # 임계값 파라미터
     force_base: float = 2.5         # 금속 4.0 ? 2.5
@@ -63,8 +65,10 @@ class ExperimentRunner:
         
         self.log_file_path = os.path.join(self.base_dir, "event_timestamps.txt")
         
+        cfg_dict = asdict(self.cfg)
+        cfg_dict['impact_pos'] = [float(p) for p in self.cfg.impact_pos]  # dataclass 필드가 아니라 따로 기록
         with open(os.path.join(self.base_dir, 'config.json'), 'w') as f:
-            json.dump(asdict(self.cfg), f, indent=4)
+            json.dump(cfg_dict, f, indent=4)
 
     def setup_system(self):
         print(f"[Conn] Connecting Robot...")
@@ -146,7 +150,7 @@ class ExperimentRunner:
             
             try:
                 time.sleep(2.0) # 물리적 안정화 시간
-                curr_impact_pos[0] = curr_impact_x + np.random.uniform(-0.07, 0.05) # 흙 & 자갈 [-0.12, 0.10]
+                curr_impact_pos[0] = curr_impact_x + np.random.uniform(*self.cfg.impact_x_range)
                 print(f"[Info] Moving to Impact Position: {curr_impact_pos[0]:.3f}, {curr_impact_pos[1]:.3f}, {curr_impact_pos[2]:.3f}")
                 
                 self.striker.move_to_ready(curr_impact_pos)
