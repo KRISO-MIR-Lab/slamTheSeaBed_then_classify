@@ -48,6 +48,10 @@ def build_parser():
                         help='준비 자세(ready_q, --yaw_deg 반영)로 올라가서 끝낸다. 녹음·기록 없음. '
                              '박스 교체 전이나 실행을 Ctrl+C 로 멈춘 뒤에 쓴다')
 
+    # 시도 횟수 상한
+    parser.add_argument('--max_attempts', type=int, default=None,
+                        help='한 번의 실행에서 허용할 최대 시도 횟수. 넘으면 멈추고 종료 코드 3. 기본: 제한 없음')
+
     # 녹음 꼬리 길이
     parser.add_argument('--post_wait', type=float, default=1.0,
                         help='사이클이 끝난 뒤 녹음을 멈추기 전까지 기다리는 시간 [s] (기본 1.0 = 1차 실험과 동일). '
@@ -102,6 +106,8 @@ def check_args(parser, args):
             args.material = "nocontact"
     elif args.stop_z is not None:
         parser.error("--stop_z 는 --nocontact 와 함께만 씁니다")
+    if args.max_attempts is not None and args.max_attempts < 1:
+        parser.error(f"--max_attempts 는 1 이상이어야 합니다: {args.max_attempts}")
     if not (1.0 <= args.post_wait <= 10.0):
         parser.error(f"--post_wait 는 1.0 ~ 10.0 초 사이여야 합니다: {args.post_wait}")
     if args.min_z is not None and (args.nocontact or is_background or args.park):
@@ -144,6 +150,7 @@ def main():
         stop_z=args.stop_z,
         min_z=args.min_z,
         post_wait_s=args.post_wait,
+        max_attempts=args.max_attempts,
         base_yaw_deg=args.yaw_deg,
         audio_sample_rate=args.audio_sr,
         skip_pose_check=args.skip_pose_check,
@@ -169,7 +176,7 @@ def main():
     runner.setup_system()
     ok = runner.run(target_success_count=args.samples)
     if not ok:
-        sys.exit(2)
+        sys.exit(3 if getattr(runner, "abort_reason", "") == "max_attempts" else 2)
 
 if __name__ == "__main__":
     main()

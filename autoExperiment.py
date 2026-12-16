@@ -138,6 +138,9 @@ class ExperimentConfig:
     # 사이클이 끝난 뒤 녹음을 멈추기 전까지 기다리는 시간 [s]. 1.0 = 1차 실험과 동일.
     # 스트림이 1~3 s 밀리면 그만큼 파일 끝이 잘리므로, 늘리면 충돌 뒤 구간이 잘리는 일을 줄일 수 있다.
     post_wait_s: float = 1.0
+    # 한 번의 실행에서 허용할 최대 시도 횟수 (None: 제한 없음 = 1차 실험과 동일).
+    # 감지가 안 되는 바닥에서 실패가 끝없이 반복되는 것을 막는다.
+    max_attempts: int = None
 
 class ExperimentRunner:
     def __init__(self, config: ExperimentConfig):
@@ -278,6 +281,10 @@ class ExperimentRunner:
         self.striker.joint_move(yawed_q(self.cfg.ready_q, self.cfg.base_yaw_deg))
         
         while success_count < target_success_count:
+            if self.cfg.max_attempts and attempt_count >= self.cfg.max_attempts:
+                aborted = True
+                abort_reason = "max_attempts"
+                break
             attempt_count += 1
             print(f"\n--- Attempt {attempt_count} (Success: {success_count}/{target_success_count}) ---")
 
@@ -372,7 +379,10 @@ class ExperimentRunner:
                 time.sleep(2.0) # 복구 후 대기
                 continue # 다음 attempt로 자동 진행
 
-        if aborted and abort_reason == "baseline_force":
+        if aborted and abort_reason == "max_attempts":
+            print(f"\n[Stop] 시도 {attempt_count}회(--max_attempts)에 도달해 멈춥니다: 성공 {success_count}/{target_success_count}. "
+                  f"실패 사유는 {os.path.basename(self.log_file_path)} 와 failed/ 를 확인하세요.")
+        elif aborted and abort_reason == "baseline_force":
             print(f"\n[Abort] 접촉 전 기준 힘이 임계값 이상입니다 (attempt {attempt_count}). "
                   f"엔드이펙터 질량 설정과 실제 장착물을 확인하세요.")
         elif aborted:
@@ -382,6 +392,7 @@ class ExperimentRunner:
             print(f"\n[Done] Target dataset reached: {success_count} samples "
                   f"({attempt_count} attempts, {attempt_count - success_count} failed).")
         self.cleanup()
+        self.abort_reason = abort_reason if aborted else ""
         return not aborted
     
     def cleanup(self):
