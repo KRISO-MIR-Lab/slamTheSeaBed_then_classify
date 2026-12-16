@@ -48,6 +48,15 @@ class AcousticSessionRecorder:
         print(f"[Audio] 🔴 Recording Started: {self._wav_path.name}")
         return str(self._wav_path)
 
+    def wait_for_first_packet(self, timeout=5.0):
+        """첫 번째 데이터 패킷이 들어와서 파일이 열릴 때까지 대기"""
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if self._wav_file is not None: # 파일 핸들이 생겼다 = 패킷이 왔다
+                return True
+            time.sleep(0.1)
+        return False
+    
     def stop(self):
         """녹음 종료"""
         if not self.is_recording:
@@ -64,7 +73,10 @@ class AcousticSessionRecorder:
             self._wav_file.close()
             self._wav_file = None
             
-        print(f"[Audio] ⏹ Recording Saved: {self._wav_path}")
+            print(f"[Audio] ⏹ Recording Saved: {self._wav_path}")
+            time.sleep(0.5) # 파일 시스템 안정화
+        else:
+            print(f"[Audio] ⚠️ No data received. File not created: {self._wav_path}")
 
     def _recording_loop(self):
         """데이터 수신 및 저장 루프"""
