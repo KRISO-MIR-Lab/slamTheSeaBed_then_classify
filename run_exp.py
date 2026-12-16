@@ -45,10 +45,13 @@ def build_parser():
 
 def check_args(parser, args):
     """하드웨어에 연결하기 전에 인자를 확인한다."""
-    for key in ('block', 'material', 'box_id', 'name'):
+    for key in ('block', 'material', 'box_id'):
         value = getattr(args, key)
         if value and not NAME_PATTERN.match(value):
             parser.error(f"--{key} 는 영문/숫자/_/- 만 쓸 수 있습니다: {value!r}")
+    # --name 은 폴더명에 그대로 들어간다 (예: blk01_big_rock_v0.2 처럼 점은 허용)
+    if not re.match(r'^[A-Za-z0-9_.-]+$', args.name) or '..' in args.name:
+        parser.error(f"--name 은 영문/숫자/_/-/. 만 쓸 수 있습니다: {args.name!r}")
     if not (-0.5 <= args.vels < 0):
         parser.error(f"--vels 는 음수(하강)이고 0.5 m/s 이하여야 합니다: {args.vels}")
     if args.samples < 1:
