@@ -33,6 +33,11 @@ EXPECTED_SR = 128000
 PRE_IMPACT_MS = 50          # 실제 충돌 속도를 구하는 구간 [ms]
 N_ROWS_RANGE = (500, 10000)  # 1 kHz x 수 초
 VEL_TOLERANCE = 0.25        # 실제 속도가 명령 속도와 이 비율 넘게 다르면 표시
+# 녹음 시작부터 로봇 기록 첫 행까지의 시간 [s]. 재실험 데이터에서 잰 값(7.22 +- 0.1 s):
+# 첫 패킷 뒤 2 s 대기 + 준비 자세 이동 + 2 s 대기 + 준비 100 주기
+AUDIO_ROBOT_OFFSET_S = 7.22
+AUDIO_AFTER_IMPACT_S = 0.7  # dataset_bringup.py 가 충돌 뒤로 잘라 쓰는 길이 [s]
+AUDIO_AFTER_MARGIN_S = 0.1  # 위 시간 추정의 오차 여유 [s]
 
 SUMMARY_COLUMNS = [
     "checked_at", "folder", "block", "material", "box_id", "mode", "base_yaw_deg",
@@ -169,6 +174,11 @@ def check_folder(folder, expected_sr=EXPECTED_SR):
                         s["flags"].append("충돌 시점 없음")
                     else:
                         s["impact_z"] = float(z[idx])
+                        # 스트림이 밀려 녹음이 충돌 직후(또는 전)에 끝나는 경우가 있다
+                        if s.get("dur"):
+                            s["audio_after"] = s["dur"] - (AUDIO_ROBOT_OFFSET_S + idx / 1000.0)
+                            if s["audio_after"] < AUDIO_AFTER_IMPACT_S + AUDIO_AFTER_MARGIN_S:
+                                s["flags"].append(f"충돌 뒤 녹음 {max(s['audio_after'], 0.0):.2f} s (추정)")
                         if abs(s["impact_z"] - s["log_impact_z"]) > 0.0005:
                             s["flags"].append(f"Impact_Z 불일치 {1000 * (s['impact_z'] - s['log_impact_z']):+.1f} mm")
                         lo = max(0, idx - PRE_IMPACT_MS)
