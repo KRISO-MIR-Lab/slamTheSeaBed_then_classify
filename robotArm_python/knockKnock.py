@@ -18,7 +18,7 @@ class StrikeManager:
         self.V_RETRACT = 0.3
         self.RETRACT_DIST = 0.02
         self.FORCE_GRADIENT_LIMIT = f_grad_thres  # N/s 단위 (dt가 0.001s라면 루프당 0.4N 변화)
-        self.TARGET_READY_POS = np.array([0.4, -0.2, 0.3])
+        self.TARGET_READY_POS = np.array([0.5, 0.0, 0.5])
         self.TARGET_QUAT = R.from_euler('xyz', [np.pi, 0, 0])
 
     def recover(self):
@@ -182,7 +182,7 @@ class StrikeManager:
 
 def main():
     os.nice(-20)
-    exp = StrikeManager(f_threshold=5.2, f_grad_thres=700.0, accel=1.5)
+    exp = StrikeManager(f_threshold=5.2, f_grad_thres=700.0, accel=1.0)
     initial_state = exp.robot.read_once()
     initial_q = initial_state.q
 
